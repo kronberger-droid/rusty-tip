@@ -4,12 +4,14 @@
 //! that decide a run at the top and the rest in sections below, plus load
 //! and save as TOML. The Run panel is the old Control tab: tip state, the
 //! frequency-shift trace with the sharp band, and the pulse voltage
-//! history.
+//! history. A thumbnail of the pulse method, the voltage it fires for a
+//! shift, sits beside its combo on Setup and in the Run status box, where
+//! each measured shift lands on it with the pulse it led to.
 
 use std::path::PathBuf;
 
 use eframe::egui;
-use egui_plot::{HLine, Line, Plot, PlotPoints, Points};
+use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, Points, VLine};
 
 use rusty_tip::config::AppConfig;
 use rusty_tip::experiment_log::ToolSchema;
@@ -17,10 +19,11 @@ use rusty_tip::routine::{Outcome, run_routine};
 use rusty_tip::session::{Job, JobCx, NanonisBackend};
 use rusty_tip::spm_error::SpmError;
 use rusty_tip::tip_prep::TipPrep;
+use rusty_tip::{PolaritySign, PulseMethod};
 
 use super::{SetupCx, Tool};
 use crate::connection::ConnectionSettings;
-use crate::form::SchemaForm;
+use crate::form::{Beside, SchemaForm};
 use crate::run_view::RunView;
 use crate::units::{format_si, number};
 use crate::widgets::{Note, note, path_field};
@@ -63,6 +66,10 @@ const CYCLE_FREQ_SHIFT: &str = "tip_prep/cycle.freq_shift";
 const CYCLE_PULSE: &str = "tip_prep/cycle.pulse_voltage";
 const CYCLE_SHARP: &str = "tip_prep/cycle.is_sharp";
 const MAX_PULSE: &str = "tip_prep/max_pulse.pulse_voltage";
+
+/// Size of the pulse-method thumbnail: a line's worth of height and a
+/// little more, so it sits in a form row.
+const SKETCH_SIZE: [f32; 2] = [180.0, 64.0];
 
 /// Radius of the per-measurement markers. Both series are discrete
 /// measurements, so they are drawn as points with a connecting line; a bare
@@ -183,6 +190,22 @@ impl TipPrepTool {
         let b = self.value.get("tip_prep")?.get("sharp_tip_bounds")?;
         Some((b.get(0)?.as_f64()?, b.get(1)?.as_f64()?))
     }
+
+    /// The pulse method as the form has it now.
+    fn form_method(&self) -> Option<PulseMethod> {
+        let m = self.value.get("pulse_method")?;
+        serde_json::from_value(m.clone()).ok()
+    }
+
+    /// The pulse method behind a run: the one in the run's log header,
+    /// which is also right for a replayed log, else the form's.
+    fn pulse_method(&self, view: &RunView) -> Option<PulseMethod> {
+        view.header
+            .as_ref()
+            .and_then(|h| h.config.get("pulse_method"))
+            .and_then(|m| serde_json::from_value(m.clone()).ok())
+            .or_else(|| self.form_method())
+    }
 }
 
 impl Tool for TipPrepTool {
@@ -257,8 +280,31 @@ impl Tool for TipPrepTool {
                     .num_columns(2)
                     .spacing([16.0, 6.0])
                     .show(ui, |ui| {
+                        let colors = PlotColors::for_theme(ui.visuals().dark_mode);
                         for path in FEATURED {
-                            changed |= self.form.render_path(ui, &mut self.value, path);
+                            if *path != "pulse_method" {
+                                changed |= self.form.render_path(ui, &mut self.value, path);
+                                continue;
+                            }
+                            let method = self.form_method();
+                            let bounds = self.sharp_bounds();
+                            let sketch: Beside<'_> = Box::new(move |ui: &mut egui::Ui| {
+                                method_sketch(
+                                    ui,
+                                    "pulse_method_setup",
+                                    method.as_ref(),
+                                    bounds,
+                                    &[],
+                                    None,
+                                    &colors,
+                                );
+                            });
+                            changed |= self.form.render_path_beside(
+                                ui,
+                                &mut self.value,
+                                path,
+                                Some(sketch),
+                            );
                         }
                     });
             });
@@ -299,51 +345,64 @@ impl Tool for TipPrepTool {
             "-"
         };
         let pulses = pulse_history(view);
+        let colors = PlotColors::for_theme(ui.visuals().dark_mode);
 
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            egui::Grid::new("tip_prep_status")
-                .num_columns(4)
-                .spacing([20.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label("Tip shape:");
-                    ui.label(shape);
-                    ui.label("Phase:");
-                    ui.label(if phase.is_empty() { "-" } else { phase });
-                    ui.end_row();
+            ui.horizontal(|ui| {
+                egui::Grid::new("tip_prep_status")
+                    .num_columns(4)
+                    .spacing([20.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("Tip shape:");
+                        ui.label(shape);
+                        ui.label("Phase:");
+                        ui.label(if phase.is_empty() { "-" } else { phase });
+                        ui.end_row();
 
-                    ui.label("Cycle:");
-                    ui.label(if cycle > 0 {
-                        cycle.to_string()
-                    } else {
-                        "-".into()
+                        ui.label("Cycle:");
+                        ui.label(if cycle > 0 {
+                            cycle.to_string()
+                        } else {
+                            "-".into()
+                        });
+                        ui.label("Freq shift:");
+                        ui.label(
+                            view.latest(CYCLE_FREQ_SHIFT)
+                                .or_else(|| view.latest(FREQ_SHIFT_SERIES))
+                                .map(|f| format_si(f, "Hz"))
+                                .unwrap_or_else(|| "-".into()),
+                        );
+                        ui.end_row();
+
+                        ui.label("Pulse voltage:");
+                        ui.label(
+                            pulses
+                                .last()
+                                .map(|p| format_si(p[1], "V"))
+                                .unwrap_or_else(|| "-".into()),
+                        );
+                        ui.label("Sharp band:");
+                        ui.label(
+                            self.sharp_bounds()
+                                .map(|(lo, hi)| format!("{} to {} Hz", number(lo), number(hi)))
+                                .unwrap_or_else(|| "-".into()),
+                        );
+                        ui.end_row();
                     });
-                    ui.label("Freq shift:");
-                    ui.label(
-                        view.latest(CYCLE_FREQ_SHIFT)
-                            .or_else(|| view.latest(FREQ_SHIFT_SERIES))
-                            .map(|f| format_si(f, "Hz"))
-                            .unwrap_or_else(|| "-".into()),
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (pairs, latest) = response_pairs(view);
+                    method_sketch(
+                        ui,
+                        "pulse_method_run",
+                        self.pulse_method(view).as_ref(),
+                        self.sharp_bounds(),
+                        &pairs,
+                        latest,
+                        &colors,
                     );
-                    ui.end_row();
-
-                    ui.label("Pulse voltage:");
-                    ui.label(
-                        pulses
-                            .last()
-                            .map(|p| format_si(p[1], "V"))
-                            .unwrap_or_else(|| "-".into()),
-                    );
-                    ui.label("Sharp band:");
-                    ui.label(
-                        self.sharp_bounds()
-                            .map(|(lo, hi)| format!("{} to {} Hz", number(lo), number(hi)))
-                            .unwrap_or_else(|| "-".into()),
-                    );
-                    ui.end_row();
                 });
+            });
         });
-
-        let colors = PlotColors::for_theme(ui.visuals().dark_mode);
 
         ui.add_space(6.0);
         ui.label("Freq shift, one point per stable read");
@@ -436,6 +495,202 @@ fn set_connection(config: &mut AppConfig, s: &ConnectionSettings) {
     }
 }
 
+/// The pulse method as a thumbnail: no axes, no labels, not interactive.
+/// The line is the voltage the method fires for a shift (stepping shows
+/// its levels, since where it stands depends on the history), signed by
+/// the polarity; the dashed verticals are the sharp window; measured
+/// shifts land on it with the pulse each led to, the last one bigger,
+/// and the latest reading, which has no pulse yet, as a dotted vertical.
+#[allow(clippy::too_many_arguments)]
+fn method_sketch(
+    ui: &mut egui::Ui,
+    id: &str,
+    method: Option<&PulseMethod>,
+    bounds: Option<(f64, f64)>,
+    pairs: &[[f64; 2]],
+    latest: Option<f64>,
+    colors: &PlotColors,
+) {
+    let mut span = Span::default();
+    for p in pairs {
+        span.include(p[0]);
+    }
+    if let Some((lo, hi)) = bounds {
+        span.include(lo);
+        span.include(hi);
+    }
+    if let Some(fs) = latest {
+        span.include(fs);
+    }
+    if let Some(PulseMethod::Linear { linear_clamp, .. }) = method {
+        span.include(linear_clamp.0);
+        span.include(linear_clamp.1);
+    }
+    let span = span.padded();
+    let curves = method.map(|m| method_lines(m, span)).unwrap_or_default();
+    let (earlier, last) = match pairs.split_last() {
+        Some((last, earlier)) => (earlier.to_vec(), vec![*last]),
+        None => (Vec::new(), Vec::new()),
+    };
+    let what = match method {
+        Some(m) => format!(
+            "{} pulse method: voltage against freq shift",
+            m.method_name()
+        ),
+        None => "Pulse method: voltage against freq shift".to_string(),
+    };
+    Plot::new(id)
+        .width(SKETCH_SIZE[0])
+        .height(SKETCH_SIZE[1])
+        .show_axes(false)
+        .show_grid(false)
+        .show_x(false)
+        .show_y(false)
+        .allow_drag(false)
+        .allow_zoom(false)
+        .allow_scroll(false)
+        .allow_boxed_zoom(false)
+        .include_x(span.0)
+        .include_x(span.1)
+        .include_y(0.0)
+        .show(ui, |plot_ui| {
+            for curve in curves {
+                plot_ui.line(
+                    Line::new("Method", PlotPoints::from(curve))
+                        .color(colors.pulse_voltage)
+                        .width(1.5),
+                );
+            }
+            if let Some((lower, upper)) = bounds {
+                for (name, x) in [("Lower bound", lower), ("Upper bound", upper)] {
+                    plot_ui.vline(
+                        VLine::new(name, x)
+                            .color(colors.bounds)
+                            .style(LineStyle::Dashed { length: 4.0 }),
+                    );
+                }
+            }
+            if let Some(fs) = latest {
+                plot_ui.vline(
+                    VLine::new("Latest reading", fs)
+                        .color(colors.freq_shift)
+                        .style(LineStyle::Dotted { spacing: 4.0 }),
+                );
+            }
+            plot_ui.points(
+                Points::new("Earlier pulses", PlotPoints::from(earlier))
+                    .color(colors.freq_shift.gamma_multiply(0.5))
+                    .radius(2.0),
+            );
+            plot_ui.points(
+                Points::new("Last pulse", PlotPoints::from(last))
+                    .color(colors.freq_shift)
+                    .radius(3.5),
+            );
+        })
+        .response
+        .on_hover_text(what);
+}
+
+/// Each measured shift with the pulse it led to: cycle `k` measures after
+/// its pulse, and the method turns that reading into cycle `k + 1`'s
+/// pulse. The last reading has no pulse yet and comes back on its own.
+fn response_pairs(view: &RunView) -> (Vec<[f64; 2]>, Option<f64>) {
+    let shifts = view.points(CYCLE_FREQ_SHIFT);
+    let pulses = view.points(CYCLE_PULSE);
+    let pairs = shifts
+        .iter()
+        .zip(pulses.iter().skip(1))
+        .map(|(fs, v)| [fs[1], v[1]])
+        .collect();
+    (pairs, shifts.last().map(|p| p[1]))
+}
+
+/// The voltage a method fires for a shift, as polylines over `span`:
+/// one for a fixed voltage, one per level for stepping (where it stands
+/// depends on the history), and for linear the clamp plateau with the
+/// ramp inside it. Signed by the polarity; a random polarity switch adds
+/// the mirror image.
+fn method_lines(method: &PulseMethod, span: (f64, f64)) -> Vec<Vec<[f64; 2]>> {
+    let (polarity, switch) = match method {
+        PulseMethod::Fixed {
+            polarity,
+            random_polarity_switch,
+            ..
+        }
+        | PulseMethod::Stepping {
+            polarity,
+            random_polarity_switch,
+            ..
+        }
+        | PulseMethod::Linear {
+            polarity,
+            random_polarity_switch,
+            ..
+        } => (*polarity, random_polarity_switch),
+    };
+    let sign = match polarity {
+        PolaritySign::Positive => 1.0,
+        PolaritySign::Negative => -1.0,
+    };
+    let (x0, x1) = span;
+    let flat = |v: f64| vec![[x0, v], [x1, v]];
+    let magnitude: Vec<Vec<[f64; 2]>> = match method {
+        PulseMethod::Fixed { voltage, .. } => vec![flat(*voltage)],
+        PulseMethod::Stepping {
+            voltage_bounds: (lo, hi),
+            voltage_steps,
+            ..
+        } => {
+            let steps = (*voltage_steps).max(1) as f64;
+            let size = (hi - lo) / steps;
+            (0..=*voltage_steps.max(&1))
+                .map(|k| flat((lo + f64::from(k) * size).min(*hi)))
+                .collect()
+        }
+        PulseMethod::Linear {
+            voltage_bounds: (lo, hi),
+            linear_clamp: (f0, f1),
+            ..
+        } => vec![vec![
+            [x0.min(*f0), *hi],
+            [*f0, *hi],
+            [*f0, *lo],
+            [*f1, *hi],
+            [x1.max(*f1), *hi],
+        ]],
+    };
+    let mirrored = switch.as_ref().is_some_and(|s| s.enabled);
+    let mut lines = Vec::with_capacity(magnitude.len() * if mirrored { 2 } else { 1 });
+    for line in magnitude {
+        if mirrored {
+            lines.push(line.iter().map(|[x, v]| [*x, -sign * v]).collect());
+        }
+        lines.push(line.into_iter().map(|[x, v]| [x, sign * v]).collect());
+    }
+    lines
+}
+
+/// The x-extent of the response plot, grown to hold every point and
+/// padded so nothing sits on the frame.
+#[derive(Default)]
+struct Span(Option<(f64, f64)>);
+
+impl Span {
+    fn include(&mut self, x: f64) {
+        self.0 = Some(match self.0 {
+            Some((lo, hi)) => (lo.min(x), hi.max(x)),
+            None => (x, x),
+        });
+    }
+
+    fn padded(self) -> (f64, f64) {
+        let (lo, hi) = self.0.unwrap_or((-1.0, 1.0));
+        let pad = ((hi - lo) * 0.15).max(0.5);
+        (lo - pad, hi + pad)
+    }
+}
+
 /// Every pulse fired: the cycle pulses and the max pulses, each already in
 /// time order, merged.
 fn pulse_history(view: &RunView) -> Vec<[f64; 2]> {
@@ -456,6 +711,7 @@ fn pulse_history(view: &RunView) -> Vec<[f64; 2]> {
 }
 
 /// Plot colours for one theme.
+#[derive(Clone, Copy)]
 struct PlotColors {
     freq_shift: egui::Color32,
     pulse_voltage: egui::Color32,
@@ -544,5 +800,69 @@ mod tests {
         let volts: Vec<f64> = pulses.iter().map(|p| p[1]).collect();
         assert_eq!(volts, vec![3.0, 6.0, 3.5]);
         assert!(pulses.windows(2).all(|w| w[0][0] <= w[1][0]));
+    }
+
+    #[test]
+    fn a_reading_pairs_with_the_pulse_that_followed_it() {
+        let mut view = RunView::default();
+        for (fs, v) in [(-3.0, 2.0), (-2.0, 3.0), (-8.0, 4.0)] {
+            view.apply_event(&rusty_tip::event::Event::custom(
+                "tip_prep/cycle",
+                serde_json::json!({ "freq_shift": fs, "pulse_voltage": v }),
+            ));
+        }
+        let (pairs, latest) = response_pairs(&view);
+        assert_eq!(pairs, vec![[-3.0, 3.0], [-2.0, 4.0]]);
+        assert_eq!(latest, Some(-8.0), "the last reading has no pulse yet");
+        assert_eq!(response_pairs(&RunView::default()), (Vec::new(), None));
+    }
+
+    #[test]
+    fn method_lines_follow_the_method() {
+        let linear = PulseMethod::Linear {
+            voltage_bounds: (2.0, 6.0),
+            linear_clamp: (-10.0, -2.0),
+            polarity: PolaritySign::Negative,
+            random_polarity_switch: None,
+        };
+        let lines = method_lines(&linear, (-12.0, 0.0));
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0],
+            vec![
+                [-12.0, -6.0],
+                [-10.0, -6.0],
+                [-10.0, -2.0],
+                [-2.0, -6.0],
+                [0.0, -6.0]
+            ],
+            "max outside the clamp, a ramp inside, signed negative"
+        );
+
+        let stepping = PulseMethod::Stepping {
+            voltage_bounds: (2.0, 6.0),
+            voltage_steps: 4,
+            cycles_before_step: 2,
+            threshold_value: 0.1,
+            polarity: PolaritySign::Positive,
+            random_polarity_switch: Some(rusty_tip::RandomPolaritySwitch {
+                enabled: true,
+                switch_every_n_pulses: 3,
+            }),
+        };
+        let lines = method_lines(&stepping, (-1.0, 1.0));
+        assert_eq!(lines.len(), 10, "five levels, each with its mirror image");
+        let levels: Vec<f64> = lines.iter().map(|l| l[0][1]).collect();
+        assert!(levels.contains(&2.0) && levels.contains(&6.0) && levels.contains(&-6.0));
+
+        let fixed = PulseMethod::Fixed {
+            voltage: 4.0,
+            polarity: PolaritySign::Positive,
+            random_polarity_switch: None,
+        };
+        assert_eq!(
+            method_lines(&fixed, (0.0, 1.0)),
+            vec![vec![[0.0, 4.0], [1.0, 4.0]]]
+        );
     }
 }

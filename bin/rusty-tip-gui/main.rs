@@ -72,9 +72,11 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    // A log given on the command line opens on start, as History would.
+    let open = std::env::args().nth(1).map(std::path::PathBuf::from);
     eframe::run_native(
         "Rusty Tip",
         options,
-        Box::new(move |cc| Ok(Box::new(WorkbenchApp::new(cc, log_receiver)))),
+        Box::new(move |cc| Ok(Box::new(WorkbenchApp::new(cc, log_receiver, open)))),
     )
 }

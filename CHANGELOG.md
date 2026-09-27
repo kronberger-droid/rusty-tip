@@ -42,7 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `m` field is edited in `pA` or `nm` without an annotation, hovering a
   scaled field shows the stored SI value, and readouts, the run panel and
   the events tail take the prefix that fits the value (`120.0 pA`,
-  `-500.0 mV`).
+  `-500.0 mV`). Beside the pulse-method combo, and again in the Run
+  status box, a thumbnail sketches the voltage the method fires for a
+  frequency shift, with the sharp window dashed in; during a run each
+  measured shift lands on it with the pulse it led to. A run log named on
+  the command line opens on start.
 - **Drift as a tool and a routine.** `rusty_tip::drift::DriftRoutine`
   wraps the drift actions (status, measure, compensate, off) as a
   `Routine` with `LeaveInPlace` and `RunSetup::NONE`, writing typed

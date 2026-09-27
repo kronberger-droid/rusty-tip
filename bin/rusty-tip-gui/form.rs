@@ -66,6 +66,18 @@ impl SchemaForm {
     /// Draw one field by its dotted path as a row of the enclosing grid,
     /// for the featured fields at the top.
     pub fn render_path(&self, ui: &mut egui::Ui, value: &mut Value, path: &str) -> bool {
+        self.render_path_beside(ui, value, path, None)
+    }
+
+    /// [`render_path`](Self::render_path) with something drawn in the
+    /// editor's cell after the editor: a sketch of what the field means.
+    pub fn render_path_beside(
+        &self,
+        ui: &mut egui::Ui,
+        value: &mut Value,
+        path: &str,
+        beside: Option<Beside<'_>>,
+    ) -> bool {
         let mut schema = &self.root;
         let mut node = value;
         let mut last = path;
@@ -85,7 +97,7 @@ impl SchemaForm {
             schema = prop;
             last = segment;
         }
-        self.render_field(ui, schema, node, last, path)
+        self.render_field(ui, schema, node, last, path, beside)
     }
 
     /// A value with every field at its schema default.
@@ -114,7 +126,9 @@ impl SchemaForm {
                 changed = if matches!(classify(schema), Kind::Object) {
                     self.render_object(ui, schema, value, id)
                 } else {
-                    grid(ui, id, |ui| self.render_field(ui, schema, value, key, id))
+                    grid(ui, id, |ui| {
+                        self.render_field(ui, schema, value, key, id, None)
+                    })
                 };
             });
         if let Some(d) = description(schema) {
@@ -145,7 +159,7 @@ impl SchemaForm {
                 let field = object
                     .entry(key.clone())
                     .or_insert_with(|| default_for(prop));
-                changed |= self.render_field(ui, prop, field, key, &format!("{id}.{key}"));
+                changed |= self.render_field(ui, prop, field, key, &format!("{id}.{key}"), None);
             }
             changed
         });
@@ -172,13 +186,28 @@ impl SchemaForm {
         value: &mut Value,
         key: &str,
         id: &str,
+        beside: Option<Beside<'_>>,
     ) -> bool {
         let label = ui.label(label_for(key, schema));
         if let Some(d) = description(schema) {
             label.on_hover_text(d);
         }
+        // A grid cell holds one widget; the editor and whatever goes
+        // beside it share one through a horizontal layout.
+        let in_cell =
+            |ui: &mut egui::Ui, editor: &mut dyn FnMut(&mut egui::Ui) -> bool| match beside {
+                Some(beside) => {
+                    ui.horizontal(|ui| {
+                        let changed = editor(ui);
+                        beside(ui);
+                        changed
+                    })
+                    .inner
+                }
+                None => editor(ui),
+            };
         let Kind::Tagged { tag, variants } = classify(schema) else {
-            let changed = render_editor(ui, schema, value, id);
+            let changed = in_cell(ui, &mut |ui| render_editor(ui, schema, value, id));
             ui.end_row();
             return changed;
         };
@@ -193,20 +222,23 @@ impl SchemaForm {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        egui::ComboBox::from_id_salt(format!("{id}.{tag}"))
-            .selected_text(&current)
-            .show_ui(ui, |ui| {
-                for (name, variant) in names.iter().zip(variants) {
-                    let response = ui.selectable_label(*name == current, *name);
-                    if let Some(d) = description(variant) {
-                        response.clone().on_hover_text(d);
+        in_cell(ui, &mut |ui| {
+            egui::ComboBox::from_id_salt(format!("{id}.{tag}"))
+                .selected_text(&current)
+                .show_ui(ui, |ui| {
+                    for (name, variant) in names.iter().zip(variants) {
+                        let response = ui.selectable_label(*name == current, *name);
+                        if let Some(d) = description(variant) {
+                            response.clone().on_hover_text(d);
+                        }
+                        if response.clicked() && *name != current {
+                            *value = default_variant(tag, variant);
+                            changed = true;
+                        }
                     }
-                    if response.clicked() && *name != current {
-                        *value = default_variant(tag, variant);
-                        changed = true;
-                    }
-                }
-            });
+                });
+            changed
+        });
         ui.end_row();
 
         let current = value
@@ -242,6 +274,9 @@ impl SchemaForm {
         changed
     }
 }
+
+/// Something drawn beside a field's editor, in its cell.
+pub type Beside<'a> = Box<dyn FnOnce(&mut egui::Ui) + 'a>;
 
 /// A two-column grid for field rows.
 fn grid(ui: &mut egui::Ui, id: &str, body: impl FnOnce(&mut egui::Ui) -> bool) -> bool {

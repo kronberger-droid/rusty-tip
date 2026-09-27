@@ -513,18 +513,24 @@ for (a real form with checkboxes, the important settings on top):
   `x-enabled-when = "op=compensate"` form of it would let drift move onto
   the schema form. `schema()`/`defaults()` on the trait and a
   `routine_tool` helper are still open.
-- Wanted (Martin, 2026-09-25, not yet): a picture of the pulse method
-  next to its fields. Proposal: a small `egui_plot` beside the
-  pulse-method rows, drawn from the form's value each frame. Fixed is a
-  flat line of voltage against cycle; Stepping an idealised staircase,
-  `voltage_steps` treads each `cycles_before_step` wide from the lower
-  bound to the upper (the real schedule only climbs while the shift stays
-  within `threshold_value`, which the caption should say); Linear is
-  voltage against frequency shift, flat at the upper bound outside
-  `linear_clamp` and a ramp inside it. Polarity flips the sign. The Linear
-  curve should come from a pure function in `tip_prep/pulse_state.rs`
-  rather than a copy of its interpolation, which means extracting one
-  from `update_voltage` first.
+- The pulse method as a thumbnail (Martin, 2026-09-27: small, purely
+  informational, in the line where it is set). `method_sketch` in
+  `tools/tip_prep.rs` is a 180 by 64 `egui_plot` with no axes, drawn
+  beside the pulse-method combo on Setup through
+  `SchemaForm::render_path_beside`, and again at the right of the Run
+  status box. It shows the voltage the method fires for a shift (fixed:
+  a flat line; stepping: its levels, since where it stands depends on
+  the history; linear: the clamp plateau with the ramp inside), signed by
+  the polarity, mirrored when a random switch is on, with the sharp window
+  as dashed verticals. On Run each cycle's measured shift lands on it
+  with the pulse that followed (`response_pairs`: cycle `k` measures
+  after its pulse, so its shift pairs with cycle `k + 1`'s pulse), the
+  last pair bigger and the latest reading as a dotted vertical; the
+  method comes from the run's log header, so a replay shows the run's
+  own. The Linear ramp is `method_lines`' own arithmetic, the same
+  formula as `pulse_state.rs`; extracting a shared pure function is still
+  open. A run log named on the command line (`rusty-tip-gui run.jsonl`)
+  opens on start, which is how this was checked.
 - Tests in `form.rs` lay the form out headlessly with
   `egui::Context::run`: drawing the default config edits nothing and round
   trips, every `configs/*.toml` survives the form, the schema default

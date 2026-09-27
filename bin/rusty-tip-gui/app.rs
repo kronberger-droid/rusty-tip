@@ -73,9 +73,10 @@ struct Prefs {
 const PREFS_KEY: &str = "rusty-tip-workbench";
 
 /// How often the window redraws on its own, by what could have changed.
+/// A run redraws at 20 Hz so a new cycle shows on its plots at once.
 fn repaint_after(state: ConnState, running: bool) -> Duration {
     Duration::from_millis(match (running, state) {
-        (true, _) => 100,
+        (true, _) => 50,
         (false, ConnState::Connected) => 250,
         _ => 1000,
     })
@@ -98,7 +99,12 @@ pub struct WorkbenchApp {
 }
 
 impl WorkbenchApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, log_rx: Receiver<String>) -> Self {
+    /// `open` is a run log to show at once, from the command line.
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        log_rx: Receiver<String>,
+        open: Option<PathBuf>,
+    ) -> Self {
         let prefs: Prefs = cc
             .storage
             .and_then(|s| eframe::get_value(s, PREFS_KEY))
@@ -115,7 +121,7 @@ impl WorkbenchApp {
             .map_or(Page::Connection, Page::Tool);
         let pane = ConnectionPane::new(prefs.connection);
         let session = session::spawn(pane.form.log_dir());
-        Self {
+        let mut app = Self {
             session,
             pane,
             tools,
@@ -129,7 +135,11 @@ impl WorkbenchApp {
             log_lines: Vec::new(),
             log_rx,
             history: Vec::new(),
+        };
+        if let Some(path) = open {
+            app.open_log(path);
         }
+        app
     }
 
     fn running(&self) -> bool {
