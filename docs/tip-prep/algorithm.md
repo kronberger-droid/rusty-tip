@@ -5,6 +5,10 @@ condition by *pulse, move somewhere fresh, measure, repeat* until the
 frequency shift lands in the configured sharp window and provably stays
 there.
 
+For the full state machine with every exit, a sequence of one cycle, and
+the draft extension (oxygen pickup, shape check), see
+[extended.md](extended.md).
+
 ```mermaid
 flowchart TB
     init["Initialize: set bias + setpoint, calibrated approach"] --> presharp{"already sharp?"}
