@@ -169,7 +169,17 @@ stateDiagram-v2
 
     Done --> Cleanup
     Cleanup --> [*]
+
+    classDef done fill:#d4edda,stroke:#2e7d32
+    classDef partial fill:#fff3cd,stroke:#b8860b
+    classDef missing fill:#f8d7da,stroke:#b71c1c
+    class Conditioning,Cleanup done
+    class FindRows,Dip,Image partial
+    class VerifyTermination,ShapeCheck missing
 ```
+
+Green: exists in rusty-tip. Amber: building blocks exist, not wired.
+Red: does not exist yet.
 
 How the existing pieces line up with the states:
 

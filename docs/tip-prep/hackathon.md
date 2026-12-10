@@ -23,28 +23,38 @@ Red: does not exist yet.
 stateDiagram-v2
     direction TB
     [*] --> Conditioning
-    Conditioning: Conditioning<br/>pulse until Δf sharp + stable
-    Conditioning --> FindRows
-    FindRows: FindRows<br/>overview scan,<br/>CuoxRowDetector
-    FindRows --> Dip
-    Dip: Dip<br/>Tip Shaper into an oxide row
-    Dip --> Rescan
-    Rescan: Rescan<br/>same frame
-    Rescan --> Termination
-    Termination: Termination check<br/>O on the apex?
-    Termination --> Dip: no
-    Termination --> Shape: yes
-    Shape: Shape check<br/>sharp, single, symmetric?
-    Shape --> Done: yes
-    Shape --> Conditioning: no
-    Done --> [*]
+    Conditioning: Conditioning<br/>(today's routine, part 1)
+    Conditioning --> FindRows: sharp + stable
+    Conditioning --> Cleanup: budget / error
+
+    FindRows: FindRows<br/>overview scan,<br/>CuoxRowDetector → bands,<br/>pick dip point on a band
+    FindRows --> Dip: band found
+    FindRows --> FindRows: no band → coarse step, new area
+
+    Dip: Dip<br/>set_position over the row,<br/>tip_shaper: feedback off,<br/>Z down by depth, retract
+    Dip --> Image
+
+    Image: Image<br/>rescan the same frame
+    Image --> VerifyTermination
+
+    VerifyTermination: VerifyTermination<br/>bands featureless → checkerboard?<br/>(+ Δf / current change)
+    VerifyTermination --> ShapeCheck: O on apex
+    VerifyTermination --> Dip: unchanged, attempts left<br/>(new point, maybe deeper)
+    VerifyTermination --> FindRows: attempts used up
+
+    ShapeCheck: ShapeCheck<br/>same image: checkerboard round,<br/>single, not smeared
+    ShapeCheck --> Done: sharp and symmetric
+    ShapeCheck --> Conditioning: blunt, double, asymmetric,<br/>or Cu cluster picked up
+
+    Done --> Cleanup
+    Cleanup --> [*]
 
     classDef done fill:#d4edda,stroke:#2e7d32
     classDef partial fill:#fff3cd,stroke:#b8860b
     classDef missing fill:#f8d7da,stroke:#b71c1c
-    class Conditioning done
-    class FindRows,Dip,Rescan partial
-    class Termination,Shape missing
+    class Conditioning,Cleanup done
+    class FindRows,Dip,Image partial
+    class VerifyTermination,ShapeCheck missing
 ```
 
 | Step | Exists | Missing |
@@ -52,9 +62,9 @@ stateDiagram-v2
 | Conditioning | full routine, Δf only | |
 | FindRows | `scan_frame_data_grab`, `CuoxRowDetector` (offline only) | pixel → tip position, choice of dip point |
 | Dip | `tip_shaper` / `TipShape` action | a pickup preset (depth, bias, timing) |
-| Rescan | scan handles | a scan-and-analyze step in a routine |
-| Termination check | the signal is known: Cu tip images the bands featureless, O tip as a checkerboard | a score or model, a threshold |
-| Shape check | nothing | a criterion that experts agree on, then a score or model |
+| Image | scan handles | a scan-and-analyze step in a routine |
+| VerifyTermination | the signal is known: Cu tip images the bands featureless, O tip as a checkerboard | a score or model, a threshold |
+| ShapeCheck | nothing | a criterion that experts agree on, then a score or model |
 
 The two image checks are where machine learning is needed, and where the
 experts decide what "right" means.
@@ -132,7 +142,7 @@ the options in [image-checks.md](image-checks.md).
 
 | | Goal | Done when |
 |---|---|---|
-| Before | splice results in; `Analyzer` step callable from a routine; a dip preset that works by hand; archived frames collected | a mock run goes Conditioning → Dip → Rescan |
-| Day 1 | routine runs on the real instrument up to Rescan; experts label archived and new frames | first 20 to 30 labelled pre/post pairs |
-| Day 2 | thresholds for the hand-made termination check; first shape criterion; logging of every dip | the routine decides Termination on its own, operator confirms |
+| Before | splice results in; `Analyzer` step callable from a routine; a dip preset that works by hand; archived frames collected | a mock run goes Conditioning → Dip → Image |
+| Day 1 | routine runs on the real instrument up to Image; experts label archived and new frames | first 20 to 30 labelled pre/post pairs |
+| Day 2 | thresholds for the hand-made termination check; first shape criterion; logging of every dip | the routine decides VerifyTermination on its own, operator confirms |
 | Day 3 | train and validate the chosen model on the collected frames, or keep collecting | **A** a validated model, or **B** a routine plus a dataset and a validated architecture |
