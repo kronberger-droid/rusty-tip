@@ -5,9 +5,11 @@ condition by *pulse, move somewhere fresh, measure, repeat* until the
 frequency shift lands in the configured sharp window and provably stays
 there.
 
-For the full state machine with every exit, a sequence of one cycle, and
-the draft extension (oxygen pickup, shape check), see
-[extended.md](extended.md).
+The overview below is the story. The precise version, every state and exit
+the runner can take, is at the end of this page under
+[Every state and exit](#every-state-and-exit). The code is
+`src/tip_prep/runner.rs`; every knob named here is in the
+[configuration reference](config.md).
 
 ```mermaid
 flowchart TB
@@ -60,6 +62,85 @@ for it: the initial bias and setpoint, the Z preset, the safe-tip threshold
 and the connection tables stay as the run started and apply from the next
 run. A changed pulse method starts over from its own first voltage. The
 log records each switch as `tip_prep/config_reloaded`.
+
+### One cycle, layer by layer
+
+The participants are the layers a call passes through (see the
+[architecture](../architecture.md)). The runner works through `Rt` handles
+(`src/routine/subsystems.rs`), which run actions (`src/action/`), which call
+the `SpmController` trait. In production that is `NanonisController` over
+TCP, with Δf arriving on the separate data stream (`BufferedTCPReader`).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant R as TipPrep (runner)
+    participant Rt as Rt / Cycles
+    participant H as Handles<br/>(Bias, ZCtrl, Motor, Signals)
+    participant C as SpmController<br/>(Nanonis TCP)
+    participant S as Data stream
+    participant E as EventBus
+
+    R->>Rt: take_reload, cycles.next()
+    Rt-->>R: Continue | StoppedByUser | TimedOut | CycleLimit
+    R->>R: pulse.signed_voltage()
+    R->>H: bias.pulse(v, pulse_width_ms)
+    H->>C: bias_pulse (Z held)
+    R->>Rt: settle(post_pulse_settle_ms)
+
+    Note over R,C: reposition
+    R->>H: motor.reposition()
+    H->>C: withdraw
+    H->>C: move_motor_3d(x, y, z=-3)
+    H->>C: auto_approach (poll 100 ms)
+    H->>S: landing gate on current
+    H->>C: safe-tip on, Z-home −50 nm, center Δf
+    H->>C: Z loop on, safe-tip restored
+    H->>S: landing gate again
+
+    Note over R,S: measure
+    R->>H: signals.read_stable()
+    H->>S: batches of data_collection_duration_ms
+    S-->>H: Δf samples
+    H-->>R: Δf (or reposition to next site / max pulse / Err)
+    R->>E: tip_prep/cycle {Δf, voltage, ...}
+    alt Δf in sharp window
+        R->>R: handle_stability (confirm, sweep)
+    else out of window
+        R->>R: pulse.update_voltage(Δf)
+    end
+```
+
+## Measuring
+
+Every Δf reading in the routine is a *stable read* (`read_stable`). A
+reading is a batch of stream samples, and a batch is trusted only if it
+passes three gates: noise (standard deviation), slope (regression slope in
+Hz/s), and not frozen (the values actually change, so the stream is alive).
+A failing batch is retried with backoff at the same site. A site that
+never gives a stable batch is abandoned for a fresh one, and when every
+site fails the routine either rescues the tip once with a maximum pulse or
+gives up with an error:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Site
+    Site: ReadStableSignal at site k<br/>noise + slope + not-frozen gates,<br/>retries with backoff
+    Site --> [*]: stable batch → Δf
+    Site --> NextSite: unstable, k < max_unstable_sites
+    NextSite: reposition
+    NextSite --> Site
+    Site --> AllFailed: every site unstable
+    AllFailed --> Error: any reading frozen
+    AllFailed --> Rescue: noisy, first time
+    Rescue: max pulse (no strategy reset),<br/>reposition
+    Rescue --> Site
+    AllFailed --> Error: noisy, second time
+```
+
+A frozen reading is always an error: it means the data stream stopped, and
+no amount of pulsing fixes that.
 
 ## Confirmation
 
@@ -126,3 +207,64 @@ returning. The withdraw alone only parks the tip at the top of the piezo
 range; the coarse retract is what puts real distance behind it. The
 connection and the data stream stay up: they belong to whoever owns the
 controller, not to the run.
+
+## Every state and exit
+
+There is no state enum in the code. The states below follow the control
+flow in `src/tip_prep/runner.rs` and the `PhaseEvent`s it logs
+(`src/tip_prep/events.rs`), so this is the diagram to check a log against.
+Every "Read Δf" is the stable read from [Measuring](#measuring).
+
+```mermaid
+stateDiagram-v2
+    direction TB
+    [*] --> Init
+    Init: Init<br/>bias, setpoint, Z preset,<br/>calibrated approach
+    Init --> InitialRead
+    Init --> Failed: approach timeout,<br/>safe-tip trip, bad Z preset
+
+    InitialRead: Read Δf<br/>(read_stable)
+    InitialRead --> Confirming: Δf in sharp window
+    InitialRead --> Pulsing: otherwise
+
+    state Pulsing {
+        direction TB
+        [*] --> Budget
+        Budget: take reload,<br/>cycles.next()
+        Budget --> Pulse: budget left
+        Pulse: bias pulse<br/>(voltage from strategy, Z held)
+        Pulse --> Settle
+        Settle --> Reposition
+        Reposition: withdraw, coarse step,<br/>calibrated approach
+        Reposition --> Read
+        Read: Read Δf<br/>(read_stable)
+        Read --> Update: out of window
+        Update: pulse.update_voltage
+        Update --> Budget
+    }
+    Pulsing --> Ended: cycle limit,<br/>timeout, Ctrl+C
+    Pulsing --> Confirming: Δf in sharp window
+
+    Confirming: Confirming<br/>3× (reposition + read_stable)
+    Confirming --> Pulsing: a read out of window<br/>(NotSharp, no strategy reset)
+    Confirming --> Completed: check_stability off
+    Confirming --> StabilityCheck: all 3 in window
+
+    StabilityCheck: StabilityCheck<br/>bias sweeps while scanning,<br/>re-approach, read final Δf
+    StabilityCheck --> Completed: |Δf_final − baseline|<br/>≤ stable_tip_allowed_change
+    StabilityCheck --> Reshape: drift too large
+    StabilityCheck --> Failed: scan does not start in 5 s
+
+    Reshape: Unstable<br/>max pulse (tip engaged),<br/>reposition, read, strategy reset
+    Reshape --> Pulsing
+
+    Completed --> Cleanup
+    Ended --> Cleanup
+    Failed --> Cleanup
+    Cleanup: Cleanup (always)<br/>withdraw, coarse retract,<br/>restore safe-tip, teardown
+    Cleanup --> [*]
+```
+
+The outcomes map to the run's result: **Completed** is success; **Ended**
+(cycle limit, time budget, Ctrl+C) is a distinct outcome, not an error;
+**Failed** returns the error. All three pass through Cleanup.

@@ -1,11 +1,13 @@
 # Image checks after the O pickup: options
 
-Two checks on the rescan after the dip (rusty-tip `docs/tip-prep/extended.md`, part 3):
+> **Plan, not built.**
+
+Two checks on the rescan after the dip ([o-tip-pickup.md](o-tip-pickup.md)):
 
 - Check A, termination: is there an O atom on the apex now?
 - Check B, shape: is the O-terminated tip still single, sharp and symmetric?
 
-The routine asks both in one state, `Classify`, with three outcomes: O-terminated and symmetric, metal and symmetric, bad or asymmetric ([routines.md](routines.md)). The options below still apply to each question; a single classifier can also learn both at once.
+The routine asks both in one state, `Classify`, with three outcomes: O-terminated and symmetric, metal and symmetric, bad or asymmetric. The options below still apply to each question; a single classifier can also learn both at once.
 
 Facts the options lean on:
 

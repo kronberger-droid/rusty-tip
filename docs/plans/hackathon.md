@@ -11,8 +11,13 @@ symmetric, single-O-terminated tip on Cu(110) with CuOx stripes.
   with its outcome, so a model can be trained afterwards. The model
   architecture must be validated by then, so the data only needs collecting.
 
-Details: [extended.md](extended.md) (full state machine and sequence),
-[image-checks.md](image-checks.md) (all options for the two checks).
+> **Plan, not built.** See [o-tip-pickup.md](o-tip-pickup.md) for the
+> routine in full.
+
+Details: [o-tip-pickup.md](o-tip-pickup.md) (the routine, what exists,
+open questions), [image-checks.md](image-checks.md) (all options for the
+two checks), [how tip preparation works](../tip-prep/algorithm.md) (the
+conditioning stage as it runs today).
 
 ## The routine
 
