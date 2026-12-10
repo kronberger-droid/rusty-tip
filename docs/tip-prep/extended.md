@@ -199,6 +199,9 @@ What this changes structurally:
   CuOx pickup), each with its own outcome type. The harness
   (`run_routine`, cleanup) already works per routine.
 
+The options for the two image checks, with a first pipeline for each, are
+listed in [image-checks.md](image-checks.md).
+
 ### Open questions
 
 1. Dip parameters: fixed depth and bias, or a strategy that goes deeper
