@@ -1,10 +1,7 @@
 # Library guide
 
-The library is the product: routines like tip-prep are applications built on
-it. This guide covers the pieces you compose your own automation from —
-running the shipped routine, writing a routine of your own against the
-harness, the action system underneath, implementing `SpmController` for
-other hardware — current as of the 0.5.0 development line.
+The library is the product: routines like tip-prep are applications built on it.
+This guide covers the pieces you compose your own automation from — running the shipped routine, writing a routine of your own against the harness, the action system underneath, implementing `SpmController` for other hardware — current as of the 0.5.0 development line.
 
 ## Running the tip-prep routine
 
@@ -37,24 +34,16 @@ let outcome = run_tip_prep(
 )?;
 ```
 
-`run_tip_prep` owns the run (prepare/teardown, Z home and safe-tip, withdraw
-and coarse retract on exit) and returns an `Outcome` — `Completed`,
-`StoppedByUser`, `CycleLimit`, or `TimedOut`. A shutdown request is an
-expected ending, never an error. It consumes the controller, and dropping
-it is what stops the data stream; to run tip prep as one of several
-routines on one connection, build a `TipPrep` and call `run_routine` with a
-borrowed controller, or use a `Session` (below).
+`run_tip_prep` owns the run (prepare/teardown, Z home and safe-tip, withdraw and coarse retract on exit) and returns an `Outcome` — `Completed`, `StoppedByUser`, `CycleLimit`, or `TimedOut`.
+A shutdown request is an expected ending, never an error.
+It consumes the controller, and dropping it is what stops the data stream; to run tip prep as one of several routines on one connection, build a `TipPrep` and call `run_routine` with a borrowed controller, or use a `Session` (below).
 
-For a complete, runnable example against the mock controller, see
-`examples/tip-prep-mock.rs` (`cargo run --example tip-prep-mock`).
+For a complete, runnable example against the mock controller, see `examples/tip-prep-mock.rs` (`cargo run --example tip-prep-mock`).
 
 ## Writing a routine
 
-A routine is a struct implementing `Routine`. Its `run` method receives an
-`Rt` (the routine runtime), which hands out the controller's subsystems and
-absorbs the scaffolding every routine otherwise reimplements: capability
-checks, event logging, interruptible waits, cycle/time budgets, and cleanup
-that must run no matter how a step ends.
+A routine is a struct implementing `Routine`.
+Its `run` method receives an `Rt` (the routine runtime), which hands out the controller's subsystems and absorbs the scaffolding every routine otherwise reimplements: capability checks, event logging, interruptible waits, cycle/time budgets, and cleanup that must run no matter how a step ends.
 
 ```rust
 use rusty_tip::routine::{Outcome, Routine, Rt};
@@ -88,78 +77,47 @@ impl Routine for PulseUntilSharp {
 }
 ```
 
-Run it with `run_routine(&mut controller, &events, &shutdown, &mut routine)`,
-which owns the run: `prepare()` before, the routine's `RunSetup` applied,
-the tip left as its `ExitPolicy` says and `teardown()` after, whatever the
-outcome. A stop request (Ctrl+C, GUI button) surfaces as
-`Outcome::StoppedByUser`, never as an error. "Whatever the outcome" covers
-panics too: a panicking routine is cleaned up first, then the panic is
-re-raised unchanged. The one exception is `prepare()` itself failing: then
-nothing has been touched, and the error is returned as is. The full
-sequence is under [The routine harness](#the-routine-harness).
+Run it with `run_routine(&mut controller, &events, &shutdown, &mut routine)`, which owns the run: `prepare()` before, the routine's `RunSetup` applied, the tip left as its `ExitPolicy` says and `teardown()` after, whatever the outcome.
+A stop request (Ctrl+C, GUI button) surfaces as `Outcome::StoppedByUser`, never as an error.
+"Whatever the outcome" covers panics too: a panicking routine is cleaned up first, then the panic is re-raised unchanged.
+The one exception is `prepare()` itself failing: then nothing has been touched, and the error is returned as is.
+The full sequence is under [The routine harness](#the-routine-harness).
 
-The controller is borrowed, so one connection runs routine after routine:
-prepare a tip with one, measure with the next, without reconnecting or
-restarting the data stream. Ending the connection is the owner's job
-(`SpmController::disconnect`, or dropping the controller).
+The controller is borrowed, so one connection runs routine after routine: prepare a tip with one, measure with the next, without reconnecting or restarting the data stream.
+Ending the connection is the owner's job (`SpmController::disconnect`, or dropping the controller).
 
-Two optional methods on `Routine` say what the harness should do around
-`run`:
+Two optional methods on `Routine` say what the harness should do around `run`:
 
-- **`run_setup()`** returns a `RunSetup`: the Z home mode and position to
-  set, and the safe-tip threshold to apply, optionally with safe-tip
-  switched off for the run. Whatever safe-tip was before is put back on
-  exit, however the run ends, and every step is in the event log. The
-  default sets a relative 50 nm home, since every calibrated approach homes
-  the tip and absolute mode would drive Z to a coordinate instead of
-  backing off, and leaves safe-tip as the operator set it. `RunSetup::NONE`
-  touches nothing, for a routine that must not move Z home either. Tip
-  prep switches safe-tip off on top, since a pulse is a current spike by
-  design.
-- **`exit_policy()`** returns an `ExitPolicy`: `Withdraw { retract_steps }`
-  (the default, with zero steps) withdraws and backs the coarse motor off;
-  `LeaveInPlace` leaves Z and the motor alone, for a routine that only
-  reconfigures the controller or measures drift with the loop closed.
+- **`run_setup()`** returns a `RunSetup`: the Z home mode and position to set, and the safe-tip threshold to apply, optionally with safe-tip switched off for the run.
+  Whatever safe-tip was before is put back on exit, however the run ends, and every step is in the event log.
+  The default sets a relative 50 nm home, since every calibrated approach homes the tip and absolute mode would drive Z to a coordinate instead of backing off, and leaves safe-tip as the operator set it.
+  `RunSetup::NONE` touches nothing, for a routine that must not move Z home either.
+  Tip prep switches safe-tip off on top, since a pulse is a current spike by design.
+- **`exit_policy()`** returns an `ExitPolicy`: `Withdraw { retract_steps }` (the default, with zero steps) withdraws and backs the coarse motor off; `LeaveInPlace` leaves Z and the motor alone, for a routine that only reconfigures the controller or measures drift with the loop closed.
 
 The pieces, in the order you meet them:
 
-- **Subsystem handles** — `rt.bias()?`, `rt.z()?`, `rt.signals()?`,
-  `rt.motor()?`, `rt.scan()?`, `rt.drift()?`, `rt.multi_pass()?`. Each accessor checks the controller's
-  capabilities (a controller without a motor makes `rt.motor()` fail with
-  `Unsupported` at the call site), and events are emitted for you.
-  The rule for what gets logged: every operation that *changes* the
-  instrument's state emits started/completed/failed, and so does every
-  read whose value is scientific data (`signals().read()`). Reads used
-  for control flow stay silent — `scan().status()` is polled in a loop,
-  and logging that buries the run. Fetch a handle per statement rather
-  than storing it; that keeps borrows from ever overlapping.
-- **`rt.settle(ms)`** — an interruptible wait: a stop request wakes it
-  immediately and surfaces as `ShutdownRequested`. Use it instead of
-  `thread::sleep`, always.
-- **`rt.cycles(max_cycles, max_duration)`** — drives the main loop and
-  turns exhausted budgets and stop requests into the right `Outcome`, so
-  the loop body contains only the science.
+- **Subsystem handles** — `rt.bias()?`, `rt.z()?`, `rt.signals()?`, `rt.motor()?`, `rt.scan()?`, `rt.drift()?`, `rt.multi_pass()?`.
+  Each accessor checks the controller's capabilities (a controller without a motor makes `rt.motor()` fail with `Unsupported` at the call site), and events are emitted for you.
+  The rule for what gets logged: every operation that *changes* the instrument's state emits started/completed/failed, and so does every read whose value is scientific data (`signals().read()`).
+  Reads used for control flow stay silent — `scan().status()` is polled in a loop, and logging that buries the run.
+  Fetch a handle per statement rather than storing it; that keeps borrows from ever overlapping.
+- **`rt.settle(ms)`** — an interruptible wait: a stop request wakes it immediately and surfaces as `ShutdownRequested`.
+  Use it instead of `thread::sleep`, always.
+- **`rt.cycles(max_cycles, max_duration)`** — drives the main loop and turns exhausted budgets and stop requests into the right `Outcome`, so the loop body contains only the science.
 - **`rt.guarded(body, cleanup)`** — runs `cleanup` however `body` ends.
-  For hardware that must be restored (a running scan, a modified scan
-  speed, an engaged tip) even when the work in between fails. The body's
-  error wins; a cleanup error on top of it is logged and emitted as a
-  `cleanup_failed` event, so it never disappears silently. A cleanup
-  that should never fail the run handles its own errors and returns
-  `Ok(())`, which is what the stability sweep does.
-- **`rt.presets()?`** — `load_settings(path)` and `load_layout(path)`, for a
-  routine that depends on particular controller settings. Loading a file is
-  sometimes the only way to set a module over TCP, so this is a first-class
-  step, not a workaround. A load persists for the rest of the connection
-  and cannot be undone; it goes to the log as an action and as a typed
-  `routine/settings_loaded` or `routine/layout_loaded` event, so whoever
-  runs next can see the controller's state moved.
-- **`rt.controller()`** — the escape hatch to the bare `SpmController` for
-  anything the handles don't cover; calls through it bypass event logging.
+  For hardware that must be restored (a running scan, a modified scan speed, an engaged tip) even when the work in between fails.
+  The body's error wins; a cleanup error on top of it is logged and emitted as a `cleanup_failed` event, so it never disappears silently.
+  A cleanup that should never fail the run handles its own errors and returns `Ok(())`, which is what the stability sweep does.
+- **`rt.presets()?`** — `load_settings(path)` and `load_layout(path)`, for a routine that depends on particular controller settings.
+  Loading a file is sometimes the only way to set a module over TCP, so this is a first-class step, not a workaround.
+  A load persists for the rest of the connection and cannot be undone; it goes to the log as an action and as a typed `routine/settings_loaded` or `routine/layout_loaded` event, so whoever runs next can see the controller's state moved.
+- **`rt.controller()`** — the escape hatch to the bare `SpmController` for anything the handles don't cover; calls through it bypass event logging.
 
 ## The routine harness
 
-`run_routine` (`src/routine/mod.rs`) is what makes "cleanup always runs"
-true. One run, in order:
+`run_routine` (`src/routine/mod.rs`) is what makes "cleanup always runs" true.
+One run, in order:
 
 ```mermaid
 flowchart TB
@@ -184,38 +142,31 @@ flowchart TB
     result -- panic --> panic(["panic re-raised"])
 ```
 
-Each cleanup step only logs a warning when it fails, so one broken step
-never skips the next. `run_started` is not written here: a `Session` (or
-the binary) writes it when it opens the log, since it needs the config and
-the controller facts for the header.
+Each cleanup step only logs a warning when it fails, so one broken step never skips the next.
+`run_started` is not written here: a `Session` (or the binary) writes it when it opens the log, since it needs the config and the controller facts for the header.
 
 ### Budgets and stopping
 
-`rt.cycles(max_cycles, max_duration)` returns a `Cycles`. Its `next()`
-hands out 1-based cycle numbers and, when it returns `None`, has already
-decided why. It checks in this order:
+`rt.cycles(max_cycles, max_duration)` returns a `Cycles`.
+Its `next()` hands out 1-based cycle numbers and, when it returns `None`, has already decided why.
+It checks in this order:
 
 1. a stop request → `StoppedByUser`
 2. the time budget → `TimedOut(max)`
 3. the cycle budget → `CycleLimit(max)`
 
-`cycles.outcome()` gives that reason after the loop. It is deliberately not
-an `Iterator`, so a `for` loop cannot hide the outcome. `set_limits`
-changes both budgets mid-run (tip prep's config reload uses it), and
-`elapsed()` gives the time since the budget started.
+`cycles.outcome()` gives that reason after the loop.
+It is deliberately not an `Iterator`, so a `for` loop cannot hide the outcome.
+`set_limits` changes both budgets mid-run (tip prep's config reload uses it), and `elapsed()` gives the time since the budget started.
 
-A stop request (`ShutdownFlag`, `src/shutdown.rs`) is noticed at three
-places: `rt.settle` wakes at once with `ShutdownRequested`,
-`rt.check_shutdown()` returns it, and `cycles.next()` ends the loop. The
-harness turns `ShutdownRequested` into `Ok(StoppedByUser)`. With
-`ShutdownFlag::on_ctrl_c()`, the first Ctrl+C asks for a stop and the
-second exits the process with code 130. `run_routine` never clears the
-flag; a caller that runs another routine afterwards calls `reset()` first.
+A stop request (`ShutdownFlag`, `src/shutdown.rs`) is noticed at three places: `rt.settle` wakes at once with `ShutdownRequested`, `rt.check_shutdown()` returns it, and `cycles.next()` ends the loop.
+The harness turns `ShutdownRequested` into `Ok(StoppedByUser)`.
+With `ShutdownFlag::on_ctrl_c()`, the first Ctrl+C asks for a stop and the second exits the process with code 130.
+`run_routine` never clears the flag; a caller that runs another routine afterwards calls `reset()` first.
 
 ### Guarded steps
 
-`rt.guarded(body, cleanup)` is the same idea for one step inside a
-routine:
+`rt.guarded(body, cleanup)` is the same idea for one step inside a routine:
 
 | Body | Cleanup | Result |
 |---|---|---|
@@ -227,10 +178,8 @@ routine:
 
 ### Events from a routine
 
-A routine declares its own event kinds as types implementing `LogEvent`
-(`const KIND: &'static str = "my_tool/thing";`) and emits them with
-`rt.emit(Event::typed(&thing))`. For the log header, it lists them in a
-`ToolSchema` that includes the harness's own:
+A routine declares its own event kinds as types implementing `LogEvent` (`const KIND: &'static str = "my_tool/thing";`) and emits them with `rt.emit(Event::typed(&thing))`.
+For the log header, it lists them in a `ToolSchema` that includes the harness's own:
 
 ```rust
 ToolSchema::new("my_tool")
@@ -238,20 +187,14 @@ ToolSchema::new("my_tool")
     .including(rusty_tip::routine::log_schema())
 ```
 
-The harness's own kinds are `routine/cleanup_failed`, `routine/panicked`,
-`routine/stream_dump`, `routine/settings_loaded` and
-`routine/layout_loaded`. `tip_prep::log_schema()` in
-`src/tip_prep/events.rs` is the worked example; the log format itself is in
-[experiment-log.md](experiment-log.md).
+The harness's own kinds are `routine/cleanup_failed`, `routine/panicked`, `routine/stream_dump`, `routine/settings_loaded` and `routine/layout_loaded`.
+`tip_prep::log_schema()` in `src/tip_prep/events.rs` is the worked example; the log format itself is in [experiment-log.md](experiment-log.md).
 
 ## Sessions and jobs
 
-`rusty_tip::session::Session` is one connection hosting many runs: connect
-once (layout and settings files loaded, signal registry built, data stream
-started), run `Job`s against it one at a time, disconnect at the end. Each
-job gets its own JSONL log with a `run_started` header built from the job's
-schema, config and the controller facts, and `run_finished` if the job did
-not write one itself. A job that is a routine is a few lines:
+`rusty_tip::session::Session` is one connection hosting many runs: connect once (layout and settings files loaded, signal registry built, data stream started), run `Job`s against it one at a time, disconnect at the end.
+Each job gets its own JSONL log with a `run_started` header built from the job's schema, config and the controller facts, and `run_finished` if the job did not write one itself.
+A job that is a routine is a few lines:
 
 ```rust
 use rusty_tip::session::{Job, JobCx};
@@ -268,25 +211,17 @@ impl Job for TipPrepJob {
 }
 ```
 
-A job error or panic is reported and the session stays connected; a
-connection error marks it poisoned until `reconnect()`. `Session` is
-synchronous, so a test drives it against the mock; `session::spawn` puts
-one on its own thread behind `SessionCmd`/`SessionUpdate` channels, polling
-a few live readouts (bias, Z, current, frequency shift) while idle. That is
-how a GUI uses it: exactly one thread touches the controller.
+A job error or panic is reported and the session stays connected; a connection error marks it poisoned until `reconnect()`.
+`Session` is synchronous, so a test drives it against the mock; `session::spawn` puts one on its own thread behind `SessionCmd`/`SessionUpdate` channels, polling a few live readouts (bias, Z, current, frequency shift) while idle.
+That is how a GUI uses it: exactly one thread touches the controller.
 
-The shipped `TipPrep` routine (`src/tip_prep/runner.rs`) is the reference:
-a full state machine with confirmation reads, a guarded stability sweep,
-and pulse-voltage strategies, written entirely in these verbs.
+The shipped `TipPrep` routine (`src/tip_prep/runner.rs`) is the reference: a full state machine with confirmation reads, a guarded stability sweep, and pulse-voltage strategies, written entirely in these verbs.
 
 ## The action system
 
-Underneath the subsystem handles, every SPM operation is an action: a struct
-that executes against an `ActionContext`. The handles construct and execute
-these for you, so reach for actions directly only when you want an operation
-the handles do not expose, or one without the harness around it. Actions
-declare the hardware capabilities they need, and execution fails with
-`Unsupported` before touching hardware if the controller lacks one.
+Underneath the subsystem handles, every SPM operation is an action: a struct that executes against an `ActionContext`.
+The handles construct and execute these for you, so reach for actions directly only when you want an operation the handles do not expose, or one without the harness around it.
+Actions declare the hardware capabilities they need, and execution fails with `Unsupported` before touching hardware if the controller lacks one.
 
 ```rust
 use rusty_tip::SignalIndex;
@@ -325,8 +260,8 @@ let output = ReadStableSignal {
 
 ### Built-in actions
 
-The action layer implements these operations. Routines reach the common ones
-through the subsystem handles rather than constructing actions directly:
+The action layer implements these operations.
+Routines reach the common ones through the subsystem handles rather than constructing actions directly:
 
 | Category | Actions |
 |----------|---------|
@@ -346,9 +281,9 @@ through the subsystem handles rather than constructing actions directly:
 
 ## Implementing `SpmController`
 
-The trait is the hardware seam. `NanonisController` implements it over the
-Nanonis TCP protocol; `MockController` implements it in memory with a
-scriptable tip model and fault injection. Yours would look like:
+The trait is the hardware seam.
+`NanonisController` implements it over the Nanonis TCP protocol; `MockController` implements it in memory with a scriptable tip model and fault injection.
+Yours would look like:
 
 ```rust
 use rusty_tip::spm_controller::{Capability, Result, SpmController};
@@ -371,16 +306,11 @@ impl SpmController for MyController {
 }
 ```
 
-`MockController` is the reference for testing routines: it records every call
-(ordering, counters, pulse voltages), lets a closure decide the frequency
-shift per read, and can inject faults on any method's Nth call. See the
-module docs of `rusty_tip::mock_controller`.
+`MockController` is the reference for testing routines: it records every call (ordering, counters, pulse voltages), lets a closure decide the frequency shift per read, and can inject faults on any method's Nth call.
+See the module docs of `rusty_tip::mock_controller`.
 
 ## Events
 
-Everything observable flows through the `EventBus`: action started/completed/
-failed, measurements with their batch statistics, and routine state
-snapshots. Attach observers (`ConsoleLogger`, `FileLogger` for JSONL,
-`ChannelForwarder` for GUIs) to consume them. The JSONL form, including the
-self-describing header every run starts with and how a tool declares its
-own event kinds, is documented in [experiment-log.md](experiment-log.md).
+Everything observable flows through the `EventBus`: action started/completed/ failed, measurements with their batch statistics, and routine state snapshots.
+Attach observers (`ConsoleLogger`, `FileLogger` for JSONL, `ChannelForwarder` for GUIs) to consume them.
+The JSONL form, including the self-describing header every run starts with and how a tool declares its own event kinds, is documented in [experiment-log.md](experiment-log.md).

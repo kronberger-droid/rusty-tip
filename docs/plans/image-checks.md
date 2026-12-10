@@ -7,18 +7,30 @@ Two checks on the rescan after the dip ([o-tip-pickup.md](o-tip-pickup.md)):
 - Check A, termination: is there an O atom on the apex now?
 - Check B, shape: is the O-terminated tip still single, sharp and symmetric?
 
-The routine asks both in one state, `Classify`, with three outcomes: O-terminated and symmetric, metal and symmetric, bad or asymmetric. The options below still apply to each question; a single classifier can also learn both at once.
+The routine asks both in one state, `Classify`, with three outcomes: O-terminated and symmetric, metal and symmetric, bad or asymmetric.
+The options below still apply to each question; a single classifier can also learn both at once.
 
 Facts the options lean on:
 
-- `CuoxRowDetector` (rusty-tip `src/analyzer/cuox_rows.rs`) finds the bands with either tip. A Cu tip images them dark and featureless, an O tip as a textured checkerboard. So the band mask is available before either check runs, and Check A reduces to "what is inside the mask".
-- The added-row phase is periodic with a fixed lattice. Unlike CO tips judged on random molecules or defects, every image has a known reference: expected Bragg peak positions and a unit cell that repeats hundreds of times per frame.
-- The same frame was scanned before the dip with the metal tip. A before/after pair of the same area is free.
-- co-tip-net `SYMMETRY_PLAN.md`: inertia eigenvalue ratio and rotational autocorrelation did not separate good from bad CO tips on single 16x16 patches; the classes interleave completely. The conclusion there was that tip quality sits in local intensity structure (peak sharpness, ring contrast, falloff), not in global geometric symmetry.
-- spm-transformer-rs `RESEARCH.md` 3.10/3.11: on Gordon's H:Si data a causal line model reaches 0.86 AUROC after 16 of 128 lines and 0.93 at the end, against 0.93 for a CNN. It does not follow a tip change inside a scan (0.21 balanced accuracy on the new class 32 lines after a splice). Trained only on that one surface.
-- No labelled post-dip CuOx frames exist yet. No trained O or Cu classifier exists yet (co-tip-net README, open items).
+- `CuoxRowDetector` (rusty-tip `src/analyzer/cuox_rows.rs`) finds the bands with either tip.
+  A Cu tip images them dark and featureless, an O tip as a textured checkerboard.
+  So the band mask is available before either check runs, and Check A reduces to "what is inside the mask".
+- The added-row phase is periodic with a fixed lattice.
+  Unlike CO tips judged on random molecules or defects, every image has a known reference: expected Bragg peak positions and a unit cell that repeats hundreds of times per frame.
+- The same frame was scanned before the dip with the metal tip.
+  A before/after pair of the same area is free.
+- co-tip-net `SYMMETRY_PLAN.md`: inertia eigenvalue ratio and rotational autocorrelation did not separate good from bad CO tips on single 16x16 patches; the classes interleave completely.
+  The conclusion there was that tip quality sits in local intensity structure (peak sharpness, ring contrast, falloff), not in global geometric symmetry.
+- spm-transformer-rs `RESEARCH.md` 3.10/3.11: on Gordon's H:Si data a causal line model reaches 0.86 AUROC after 16 of 128 lines and 0.93 at the end, against 0.93 for a CNN.
+  It does not follow a tip change inside a scan (0.21 balanced accuracy on the new class 32 lines after a splice).
+  Trained only on that one surface.
+- No labelled post-dip CuOx frames exist yet.
+  No trained O or Cu classifier exists yet (co-tip-net README, open items).
 
-Citations: only items of the Zotero collection "Line-wise tip-state classification" (6ZX5TQQG, 58 items, checked against Zotero on 2026-12-10). Most of them were read at abstract level only (spm-transformer-rs `docs/RESEARCH.md` section 5). Wiesener 2024, Ceddia 2024 and Gross 2009 are cited in the report but live in a different collection, so they are not used here. "[none in collection]" marks an approach with no paper in the collection.
+Citations: only items of the Zotero collection "Line-wise tip-state classification" (6ZX5TQQG, 58 items, checked against Zotero on 2026-12-10).
+Most of them were read at abstract level only (spm-transformer-rs `docs/RESEARCH.md` section 5).
+Wiesener 2024, Ceddia 2024 and Gross 2009 are cited in the report but live in a different collection, so they are not used here.
+"[none in collection]" marks an approach with no paper in the collection.
 
 Effort: S is a day or two on top of existing code, M a week or needs a modest labelled set, L needs a new dataset, a new model or both.
 
@@ -85,11 +97,16 @@ Effort: S is a day or two on top of existing code, M a week or needs a modest la
 
 What combines well:
 
-- Cheap gate, then a better check. Δf and the before/after contrast ratio cost nothing and catch the obvious cases (no change at all, or a large blunting step). Only frames that pass go to the image metrics, and only ambiguous ones to a classifier or a human.
-- One FFT for both checks. The Fourier transform of the band region gives Check A (peak strength at the lattice) and Check B (higher-order ratio, peak modulation) in one pass.
-- Unit-cell averaging as the shared front end for every shape metric. It is the step that makes moments, radial profiles and Zernike worth retrying after they failed on noisy single CO patches.
-- Hand metrics as features for a small learned model. A logistic regression or tree on 5-10 physically named scores needs far fewer labels than a CNN and keeps the verdict explainable in the log.
-- Per-line scores now, line-wise model later. A per-line FFT texture score gives early abort of the rescan without training; the causal model replaces it once per-line labels exist.
+- Cheap gate, then a better check. Δf and the before/after contrast ratio cost nothing and catch the obvious cases (no change at all, or a large blunting step).
+  Only frames that pass go to the image metrics, and only ambiguous ones to a classifier or a human.
+- One FFT for both checks.
+  The Fourier transform of the band region gives Check A (peak strength at the lattice) and Check B (higher-order ratio, peak modulation) in one pass.
+- Unit-cell averaging as the shared front end for every shape metric.
+  It is the step that makes moments, radial profiles and Zernike worth retrying after they failed on noisy single CO patches.
+- Hand metrics as features for a small learned model.
+  A logistic regression or tree on 5-10 physically named scores needs far fewer labels than a CNN and keeps the verdict explainable in the log.
+- Per-line scores now, line-wise model later.
+  A per-line FFT texture score gives early abort of the rescan without training; the causal model replaces it once per-line labels exist.
 - Simulation for Check B pretraining, real frames for calibration and test.
 - Human confirmation in every early run, logged as labels, so each option above can be scored offline on the same frames.
 
@@ -100,7 +117,11 @@ Recommended first pipeline for Check A:
 3. Decide on the after/before ratio of these two scores, with a Δf step logged alongside but not yet used in the decision.
 4. Log the frame pair and scores, and ask the operator to confirm in the early runs.
 
-Reasons: the documented signal is texture appears where there was none, which is exactly a before/after variance and Fourier-peak ratio. The lattice is known, so the FFT score has a fixed reference and needs no training. The ratio cancels band layout, bias and setpoint. Everything except the FFT already exists in cuox_rows. A CNN is premature with zero labelled frames.
+Reasons: the documented signal is texture appears where there was none, which is exactly a before/after variance and Fourier-peak ratio.
+The lattice is known, so the FFT score has a fixed reference and needs no training.
+The ratio cancels band layout, bias and setpoint.
+Everything except the FFT already exists in cuox_rows.
+A CNN is premature with zero labelled frames.
 
 Recommended first pipeline for Check B:
 
@@ -109,19 +130,30 @@ Recommended first pipeline for Check B:
 3. Lattice-average the unit cells in the bands; on the averaged cell compute autocorrelation side peaks (ghost), second-moment axis ratio and direction (tilt), and NCC to a reference good-tip cell.
 4. Accept only if all pass; log every score and the averaged cell image; operator confirms.
 
-Reasons: co-tip-net showed that symmetry metrics on single noisy patches carry no signal, but that was without a reference and without averaging. On CuOx both are available: a periodic lattice whose unit cell can be averaged hundreds of times, and a reference cell from one good tip. A double apex has a clean signature on a periodic lattice (side peaks at non-lattice vectors), and blunting a clean one (loss of high orders). The failure classes also map onto recovery paths in the state machine (drop the O and redip vs back to Conditioning), which a named metric gives for free and a binary classifier does not.
+Reasons: co-tip-net showed that symmetry metrics on single noisy patches carry no signal, but that was without a reference and without averaging.
+On CuOx both are available: a periodic lattice whose unit cell can be averaged hundreds of times, and a reference cell from one good tip.
+A double apex has a clean signature on a periodic lattice (side peaks at non-lattice vectors), and blunting a clean one (loss of high orders).
+The failure classes also map onto recovery paths in the state machine (drop the O and redip vs back to Conditioning), which a named metric gives for free and a binary classifier does not.
 
-The learned options come second, trained on the frames these pipelines log. Start with a small model on the hand features, then a patch or averaged-cell CNN fine-tuned from co-tip-net, then (if early abort matters) the line-wise model.
+The learned options come second, trained on the frames these pipelines log.
+Start with a small model on the hand features, then a patch or averaged-cell CNN fine-tuned from co-tip-net, then (if early abort matters) the line-wise model.
 
 ## 4. Open questions and data needed
 
-- Labelled post-dip frames: none exist. For threshold setting on hand metrics, 20-30 pairs (pre and post) with a known outcome are probably enough; for a small classifier on hand features about 100; for a CNN several hundred, with the co-tip-net freeze modes cutting that down.
-- Label set. Check A: Cu tip, O tip, other termination, tip changed (not comparable). Check B: single and sharp, double (with offset if visible), blunt, tilted, cluster, unstable during the scan. These are tip properties, as RESEARCH.md 4.2 asks for, not surface appearances.
+- Labelled post-dip frames: none exist.
+  For threshold setting on hand metrics, 20-30 pairs (pre and post) with a known outcome are probably enough; for a small classifier on hand features about 100; for a CNN several hundred, with the co-tip-net freeze modes cutting that down.
+- Label set.
+  Check A: Cu tip, O tip, other termination, tip changed (not comparable).
+  Check B: single and sharp, double (with offset if visible), blunt, tilted, cluster, unstable during the scan.
+  These are tip properties, as RESEARCH.md 4.2 asks for, not surface appearances.
 - Who labels and how: a GUI or log prompt after each run, with frame pair and scores shown, so labels and features come from the same frames.
-- Scan parameters that fix the reference: pixel size, frame size and bias for the rescan, so the lattice peaks are resolved and the reference spectrum and cell stay valid. Does the rescan need atomic resolution in the bands, or is a coarser frame enough for Check A?
-- Does an O pickup produce a reproducible Δf or current step? Log it on every dip before using it.
+- Scan parameters that fix the reference: pixel size, frame size and bias for the rescan, so the lattice peaks are resolved and the reference spectrum and cell stay valid.
+  Does the rescan need atomic resolution in the bands, or is a coarser frame enough for Check A?
+- Does an O pickup produce a reproducible Δf or current step?
+  Log it on every dip before using it.
 - Is a good O-tip image reproducible enough for a single reference cell, or does contrast vary so much between good tips that a set of references is needed?
 - Does the dip mark in the frame bias the before/after comparison, and should the rescan be a neighbouring frame instead?
 - Should the rescan stop early on per-line scores, and how much time does that save against a full frame?
 - Is the O tip stable under the rescan conditions, or does the rescan itself need to be gentler than the conditioning scans?
-- Literature gaps: one-class and anomaly models have no paper in the collection; neither does a CuOx-specific termination check. Wiesener 2024 (chemically selective CuOx contrast) is in the other collection and should be read before fixing the Check A signal.
+- Literature gaps: one-class and anomaly models have no paper in the collection; neither does a CuOx-specific termination check.
+  Wiesener 2024 (chemically selective CuOx contrast) is in the other collection and should be read before fixing the Check A signal.

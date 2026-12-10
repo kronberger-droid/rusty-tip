@@ -1,15 +1,12 @@
 # How rusty-tip is put together
 
-A map for reading the code: which layer does what, how a command and a
-measured value travel between your routine and the instrument, and where
-the log comes from. For using the pieces, see the
-[library guide](library.md).
+A map for reading the code: which layer does what, how a command and a measured value travel between your routine and the instrument, and where the log comes from.
+For using the pieces, see the [library guide](library.md).
 
 ## The layers
 
-Every program in the toolbox sits on the same stack. Each layer only talks
-to the one below it, and the hardware is behind one trait, so everything
-above it runs unchanged against the in-memory mock.
+Every program in the toolbox sits on the same stack.
+Each layer only talks to the one below it, and the hardware is behind one trait, so everything above it runs unchanged against the in-memory mock.
 
 ```mermaid
 flowchart TB
@@ -49,28 +46,21 @@ flowchart TB
 | **Actions** | One struct per operation, with its required capabilities and its events. An implementation detail: routines reach them through the handles. |
 | **`SpmController`** | Vendor-neutral operations and a capability set. `NanonisController` implements it over TCP; `MockController` in memory, with a simulated tip and fault injection. |
 
-The reference routines are `TipPrep` (`src/tip_prep/runner.rs`) and
-`DriftRoutine` (`src/drift.rs`). Workbench tools such as tip prep and
-drift are `Job`s that build a routine and hand it to `run_routine`.
+The reference routines are `TipPrep` (`src/tip_prep/runner.rs`) and `DriftRoutine` (`src/drift.rs`).
+Workbench tools such as tip prep and drift are `Job`s that build a routine and hand it to `run_routine`.
 
-Some tools never touch hardware: `rt-log` reads finished logs
-(`src/experiment_log/reader.rs`), [`cuox-finder`](cuox-finder.md) runs an
-image analyzer on a file, and `const-distance plan` is pure geometry
-([constant-distance scanning](const-distance-scan.md)).
+Some tools never touch hardware: `rt-log` reads finished logs (`src/experiment_log/reader.rs`), [`cuox-finder`](cuox-finder.md) runs an image analyzer on a file, and `const-distance plan` is pure geometry ([constant-distance scanning](const-distance-scan.md)).
 
 ## Two paths to the instrument
 
 `NanonisController` holds two separate TCP connections:
 
-- **Commands** go through the nanonis-rs client: request, response. Set
-  the bias, start a scan, read one signal value.
-- **The data stream** is the Nanonis TCP Logger, configured over the
-  command connection and then read on its own socket by a background
-  thread (`BufferedTCPReader`), which keeps a rolling buffer of
-  timestamped samples.
+- **Commands** go through the nanonis-rs client: request, response.
+  Set the bias, start a scan, read one signal value.
+- **The data stream** is the Nanonis TCP Logger, configured over the command connection and then read on its own socket by a background thread (`BufferedTCPReader`), which keeps a rolling buffer of timestamped samples.
 
-A stable read uses both. The command starts something, the stream supplies
-the samples that came after it:
+A stable read uses both.
+The command starts something, the stream supplies the samples that came after it:
 
 ```mermaid
 sequenceDiagram
@@ -98,12 +88,8 @@ sequenceDiagram
     H-->>R: Δf
 ```
 
-Signal names, Nanonis indices and stream columns are joined in the
-`SignalRegistry` (`src/signal_registry.rs`): a routine asks for
-`"freq shift"` and gets a `SignalIndex`, and the controller knows which
-stream column carries it. When nothing is streamed (the mock, or a config
-without TCP channels), the same calls fall back to polling over the
-command connection.
+Signal names, Nanonis indices and stream columns are joined in the `SignalRegistry` (`src/signal_registry.rs`): a routine asks for `"freq shift"` and gets a `SignalIndex`, and the controller knows which stream column carries it.
+When nothing is streamed (the mock, or a config without TCP channels), the same calls fall back to polling over the command connection.
 
 ## Where the log comes from
 
@@ -118,11 +104,9 @@ flowchart LR
     bus --> chan["ChannelForwarder<br/>GUI live view"]
 ```
 
-Everything observable is an `Event` on an `EventBus`, which calls each
-attached observer in turn. A `Session` builds a fresh bus per job with a
-`FileLogger`, so every run gets one self-describing JSONL file; the
-workbench adds a `ChannelForwarder` for its live view. The format is in
-[experiment-log.md](experiment-log.md), and `rt-log` reads it back.
+Everything observable is an `Event` on an `EventBus`, which calls each attached observer in turn.
+A `Session` builds a fresh bus per job with a `FileLogger`, so every run gets one self-describing JSONL file; the workbench adds a `ChannelForwarder` for its live view.
+The format is in [experiment-log.md](experiment-log.md), and `rt-log` reads it back.
 
 ## Module map
 
@@ -154,9 +138,7 @@ workbench adds a `ChannelForwarder` for its live view. The format is in
 
 ## Where to start reading
 
-- A routine end to end: `src/tip_prep/runner.rs`, with
-  [how tip preparation works](tip-prep/algorithm.md) beside it.
+- A routine end to end: `src/tip_prep/runner.rs`, with [how tip preparation works](tip-prep/algorithm.md) beside it.
 - The harness: `src/routine/mod.rs` (`run_routine`) and `src/routine/rt.rs`.
-- The hardware seam: `src/spm_controller.rs`, then `MockController` for a
-  small implementation.
+- The hardware seam: `src/spm_controller.rs`, then `MockController` for a small implementation.
 - How the workbench drives it all: `Session::run` in `src/session.rs`.
