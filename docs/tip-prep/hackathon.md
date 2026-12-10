@@ -23,28 +23,28 @@ Red: does not exist yet.
 stateDiagram-v2
     direction TB
     [*] --> Conditioning
-    Conditioning: Conditioning<br/>(today's routine, part 1)
-    Conditioning --> FindRows: sharp + stable
-    Conditioning --> Cleanup: budget / error
+    Conditioning: Conditioning<br/>Δf sharp + stable
+    Conditioning --> FindRows: sharp
+    Conditioning --> Cleanup: budget,<br/>error
 
-    FindRows: FindRows<br/>overview scan,<br/>CuoxRowDetector → bands,<br/>pick dip point on a band
-    FindRows --> Dip: band found
-    FindRows --> FindRows: no band → coarse step, new area
+    FindRows: FindRows<br/>overview scan,<br/>find bands
+    FindRows --> Dip: band
+    FindRows --> FindRows: none:<br/>new area
 
-    Dip: Dip<br/>set_position over the row,<br/>tip_shaper: feedback off,<br/>Z down by depth, retract
+    Dip: Dip<br/>Tip Shaper<br/>into a row
     Dip --> Image
 
-    Image: Image<br/>rescan the same frame
+    Image: Image<br/>rescan frame
     Image --> VerifyTermination
 
-    VerifyTermination: VerifyTermination<br/>bands featureless → checkerboard?<br/>(+ Δf / current change)
+    VerifyTermination: VerifyTermination<br/>checkerboard<br/>on the bands?
     VerifyTermination --> ShapeCheck: O on apex
-    VerifyTermination --> Dip: unchanged, attempts left<br/>(new point, maybe deeper)
-    VerifyTermination --> FindRows: attempts used up
+    VerifyTermination --> Dip: no,<br/>retry
+    VerifyTermination --> FindRows: no,<br/>give up
 
-    ShapeCheck: ShapeCheck<br/>same image: checkerboard round,<br/>single, not smeared
-    ShapeCheck --> Done: sharp and symmetric
-    ShapeCheck --> Conditioning: blunt, double, asymmetric,<br/>or Cu cluster picked up
+    ShapeCheck: ShapeCheck<br/>single, round,<br/>not smeared?
+    ShapeCheck --> Done: good
+    ShapeCheck --> Conditioning: bad
 
     Done --> Cleanup
     Cleanup --> [*]
@@ -127,11 +127,14 @@ the options in [image-checks.md](image-checks.md).
       while the frame is still being scanned.
 
   On Gordon's H:Si data the transformer matches the CNN on whole scans
-  (0.93 mean AUROC) but did not follow a tip change inside a scan. A
-  splice-training run on the cluster (job `1253040`) tests whether that
-  was only the training data. Validating the architecture in the
-  hackathon then means: does the same model learn CuOx labels from a few
-  hundred frames?
+  (0.93 mean AUROC). Trained on spliced scans with a label per line, it
+  also follows a change inside a scan: 32 lines after a class change it
+  has the new class right 0.66 of the time, against 0.26 without splices
+  and a ceiling of 0.72, for 0.02 AUROC on whole scans (spm-transformer-rs
+  `docs/RESEARCH.md` 3.12). Splices are not real tip changes yet; the
+  file's real tip-change images are the next check. Validating the
+  architecture in the hackathon then means: does the same model learn
+  CuOx labels from a few hundred frames?
 - **Data-collection routine as the fallback deliverable.** Every dip logs
   the pre-dip frame, the dip parameters, the Δf before and after, the
   post-dip frame, the scores of the hand-made metrics and the operator's
@@ -142,7 +145,7 @@ the options in [image-checks.md](image-checks.md).
 
 | | Goal | Done when |
 |---|---|---|
-| Before | splice results in; `Analyzer` step callable from a routine; a dip preset that works by hand; archived frames collected | a mock run goes Conditioning → Dip → Image |
+| Before | causal model checked on the real tip-change images; `Analyzer` step callable from a routine; a dip preset that works by hand; archived frames collected | a mock run goes Conditioning → Dip → Image |
 | Day 1 | routine runs on the real instrument up to Image; experts label archived and new frames | first 20 to 30 labelled pre/post pairs |
 | Day 2 | thresholds for the hand-made termination check; first shape criterion; logging of every dip | the routine decides VerifyTermination on its own, operator confirms |
 | Day 3 | train and validate the chosen model on the collected frames, or keep collecting | **A** a validated model, or **B** a routine plus a dataset and a validated architecture |

@@ -144,28 +144,28 @@ becomes the precondition for the dip, not the end of the run.
 stateDiagram-v2
     direction TB
     [*] --> Conditioning
-    Conditioning: Conditioning<br/>(today's routine, part 1)
-    Conditioning --> FindRows: sharp + stable
-    Conditioning --> Cleanup: budget / error
+    Conditioning: Conditioning<br/>Δf sharp + stable
+    Conditioning --> FindRows: sharp
+    Conditioning --> Cleanup: budget,<br/>error
 
-    FindRows: FindRows<br/>overview scan,<br/>CuoxRowDetector → bands,<br/>pick dip point on a band
-    FindRows --> Dip: band found
-    FindRows --> FindRows: no band → coarse step, new area
+    FindRows: FindRows<br/>overview scan,<br/>find bands
+    FindRows --> Dip: band
+    FindRows --> FindRows: none:<br/>new area
 
-    Dip: Dip<br/>set_position over the row,<br/>tip_shaper: feedback off,<br/>Z down by depth, retract
+    Dip: Dip<br/>Tip Shaper<br/>into a row
     Dip --> Image
 
-    Image: Image<br/>rescan the same frame
+    Image: Image<br/>rescan frame
     Image --> VerifyTermination
 
-    VerifyTermination: VerifyTermination<br/>bands featureless → checkerboard?<br/>(+ Δf / current change)
+    VerifyTermination: VerifyTermination<br/>checkerboard<br/>on the bands?
     VerifyTermination --> ShapeCheck: O on apex
-    VerifyTermination --> Dip: unchanged, attempts left<br/>(new point, maybe deeper)
-    VerifyTermination --> FindRows: attempts used up
+    VerifyTermination --> Dip: no,<br/>retry
+    VerifyTermination --> FindRows: no,<br/>give up
 
-    ShapeCheck: ShapeCheck<br/>same image: checkerboard round,<br/>single, not smeared
-    ShapeCheck --> Done: sharp and symmetric
-    ShapeCheck --> Conditioning: blunt, double, asymmetric,<br/>or Cu cluster picked up
+    ShapeCheck: ShapeCheck<br/>single, round,<br/>not smeared?
+    ShapeCheck --> Done: good
+    ShapeCheck --> Conditioning: bad
 
     Done --> Cleanup
     Cleanup --> [*]
@@ -180,6 +180,18 @@ stateDiagram-v2
 
 Green: exists in rusty-tip. Amber: building blocks exist, not wired.
 Red: does not exist yet.
+
+What the short labels stand for:
+
+- **FindRows** runs `CuoxRowDetector` on an overview scan and picks a dip
+  point on a band; with no band it takes a coarse step to a new area.
+- **Dip** moves the tip over that point (`set_position`) and runs the Tip
+  Shaper: feedback off, Z down by the dip depth, retract.
+- **VerifyTermination** asks whether the bands turned from featureless to
+  checkerboard, and logs the Δf and current step. *Retry* is a new point
+  on the band, possibly deeper; *give up* is after the attempts run out.
+- **ShapeCheck** judges the same image. *Bad* is blunt, double, asymmetric
+  or a picked-up Cu cluster.
 
 How the existing pieces line up with the states:
 
