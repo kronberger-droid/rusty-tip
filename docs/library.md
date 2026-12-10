@@ -11,21 +11,19 @@ other hardware — current as of the 0.5.0 development line.
 ```rust
 use rusty_tip::config::load_config;
 use rusty_tip::event::EventBus;
-use rusty_tip::tip_prep::{TipPrepParams, run_tip_prep};
-use rusty_tip::{ShutdownFlag, SignalIndex, SignalRegistry};
+use rusty_tip::tip_prep::{TipPrepParams, TipPrepSignals, run_tip_prep};
+use rusty_tip::{ShutdownFlag, SignalRegistry};
 use std::path::Path;
 
 let config = load_config(Path::new("config.toml"))?;
 let events = EventBus::new();
 let shutdown = ShutdownFlag::new(); // wire to Ctrl+C / a stop button
 
-// Resolve the frequency-shift signal through the registry, so the index is
-// backed by a name the controller actually reported.
+// Resolve the two signals tip prep reads through the registry, so each
+// index is backed by a name the controller actually reported: the
+// frequency shift the tip is judged on, and the current landings wait on.
 let registry = SignalRegistry::from_controller(&mut *controller)?;
-let freq_shift = registry
-    .get_by_name("freq shift")
-    .expect("controller must expose a frequency-shift signal")
-    .signal_index();
+let signals = TipPrepSignals::resolve(&registry)?;
 
 let outcome = run_tip_prep(
     controller, // Box<dyn SpmController>
@@ -33,7 +31,8 @@ let outcome = run_tip_prep(
         events: &events,
         shutdown: &shutdown,
         config: &config,
-        freq_shift,
+        freq_shift: signals.freq_shift,
+        current: signals.current,
     },
 )?;
 ```
@@ -95,7 +94,9 @@ the tip left as its `ExitPolicy` says and `teardown()` after, whatever the
 outcome. A stop request (Ctrl+C, GUI button) surfaces as
 `Outcome::StoppedByUser`, never as an error. "Whatever the outcome" covers
 panics too: a panicking routine is cleaned up first, then the panic is
-re-raised unchanged.
+re-raised unchanged. The one exception is `prepare()` itself failing: then
+nothing has been touched, and the error is returned as is. The full
+sequence is under [The routine harness](#the-routine-harness).
 
 The controller is borrowed, so one connection runs routine after routine:
 prepare a tip with one, measure with the next, without reconnecting or
@@ -145,7 +146,7 @@ The pieces, in the order you meet them:
   `cleanup_failed` event, so it never disappears silently. A cleanup
   that should never fail the run handles its own errors and returns
   `Ok(())`, which is what the stability sweep does.
-- **`rt.presets()`** — `load_settings(path)` and `load_layout(path)`, for a
+- **`rt.presets()?`** — `load_settings(path)` and `load_layout(path)`, for a
   routine that depends on particular controller settings. Loading a file is
   sometimes the only way to set a module over TCP, so this is a first-class
   step, not a workaround. A load persists for the rest of the connection
@@ -154,6 +155,94 @@ The pieces, in the order you meet them:
   runs next can see the controller's state moved.
 - **`rt.controller()`** — the escape hatch to the bare `SpmController` for
   anything the handles don't cover; calls through it bypass event logging.
+
+## The routine harness
+
+`run_routine` (`src/routine/mod.rs`) is what makes "cleanup always runs"
+true. One run, in order:
+
+```mermaid
+flowchart TB
+    start(["run_routine"]) --> prepare["controller.prepare()"]
+    prepare -- fails --> errPrep(["Err, nothing touched"])
+    prepare --> setup["apply RunSetup<br/>Z home, safe-tip<br/>(old safe-tip state saved)"]
+    setup -- fails --> undo["restore safe-tip,<br/>teardown,<br/>run_finished: error"] --> errSetup(["Err, body never ran"])
+    setup --> body["routine.run(&mut rt)<br/>(panics caught)"]
+    body --> cleanup
+    subgraph cleanup ["cleanup: always, best effort"]
+        direction TB
+        reconnect["reconnect once<br/>if the link dropped"] --> exit["ExitPolicy<br/>withdraw + coarse retract,<br/>or leave in place"]
+        exit --> dump["routine/stream_dump<br/>(data stream since start)"]
+        dump --> restore["restore safe-tip"]
+        restore --> teardown["controller.teardown()"]
+    end
+    cleanup --> finished["run_finished:<br/>outcome, error or panicked"]
+    finished --> result{"body ended in"}
+    result -- "Ok(outcome)" --> ok(["Ok(outcome)"])
+    result -- "ShutdownRequested" --> stopped(["Ok(StoppedByUser)"])
+    result -- "other Err" --> err(["Err"])
+    result -- panic --> panic(["panic re-raised"])
+```
+
+Each cleanup step only logs a warning when it fails, so one broken step
+never skips the next. `run_started` is not written here: a `Session` (or
+the binary) writes it when it opens the log, since it needs the config and
+the controller facts for the header.
+
+### Budgets and stopping
+
+`rt.cycles(max_cycles, max_duration)` returns a `Cycles`. Its `next()`
+hands out 1-based cycle numbers and, when it returns `None`, has already
+decided why. It checks in this order:
+
+1. a stop request → `StoppedByUser`
+2. the time budget → `TimedOut(max)`
+3. the cycle budget → `CycleLimit(max)`
+
+`cycles.outcome()` gives that reason after the loop. It is deliberately not
+an `Iterator`, so a `for` loop cannot hide the outcome. `set_limits`
+changes both budgets mid-run (tip prep's config reload uses it), and
+`elapsed()` gives the time since the budget started.
+
+A stop request (`ShutdownFlag`, `src/shutdown.rs`) is noticed at three
+places: `rt.settle` wakes at once with `ShutdownRequested`,
+`rt.check_shutdown()` returns it, and `cycles.next()` ends the loop. The
+harness turns `ShutdownRequested` into `Ok(StoppedByUser)`. With
+`ShutdownFlag::on_ctrl_c()`, the first Ctrl+C asks for a stop and the
+second exits the process with code 130. `run_routine` never clears the
+flag; a caller that runs another routine afterwards calls `reset()` first.
+
+### Guarded steps
+
+`rt.guarded(body, cleanup)` is the same idea for one step inside a
+routine:
+
+| Body | Cleanup | Result |
+|---|---|---|
+| Ok | Ok | body's value |
+| Ok | Err | cleanup's error |
+| Err | Ok | body's error |
+| Err | Err | body's error, plus a `routine/cleanup_failed` event with both |
+| panics | not run | the panic reaches `run_routine`, whose cleanup still runs |
+
+### Events from a routine
+
+A routine declares its own event kinds as types implementing `LogEvent`
+(`const KIND: &'static str = "my_tool/thing";`) and emits them with
+`rt.emit(Event::typed(&thing))`. For the log header, it lists them in a
+`ToolSchema` that includes the harness's own:
+
+```rust
+ToolSchema::new("my_tool")
+    .with::<ThingEvent>()
+    .including(rusty_tip::routine::log_schema())
+```
+
+The harness's own kinds are `routine/cleanup_failed`, `routine/panicked`,
+`routine/stream_dump`, `routine/settings_loaded` and
+`routine/layout_loaded`. `tip_prep::log_schema()` in
+`src/tip_prep/events.rs` is the worked example; the log format itself is in
+[experiment-log.md](experiment-log.md).
 
 ## Sessions and jobs
 
@@ -172,10 +261,8 @@ impl Job for TipPrepJob {
     fn log_schema(&self) -> ToolSchema { rusty_tip::tip_prep::log_schema() }
     fn header_config(&self) -> serde_json::Value { serde_json::to_value(&self.config).unwrap() }
     fn run(&mut self, cx: JobCx<'_>) -> Result<Outcome, SpmError> {
-        let fs = cx.registry.get_by_name("freq shift")
-            .ok_or_else(|| SpmError::Workflow("no freq shift signal".into()))?
-            .signal_index();
-        let mut routine = TipPrep::new(&self.config, fs);
+        let signals = TipPrepSignals::resolve(cx.registry)?;
+        let mut routine = TipPrep::new(&self.config, signals.freq_shift, signals.current);
         run_routine(cx.controller, cx.events, cx.shutdown, &mut routine)
     }
 }

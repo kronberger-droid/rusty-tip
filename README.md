@@ -104,8 +104,11 @@ As a library: `cargo add rusty-tip`.
 
 ## Documentation
 
-- **[Library guide](docs/library.md)** — the action system, implementing
-  `SpmController` for your hardware, writing routines of your own
+- **[Architecture](docs/architecture.md)** — the layers from binary to
+  instrument, the command and data-stream paths, where the log comes from
+- **[Library guide](docs/library.md)** — writing routines of your own, the
+  routine harness, the action system, implementing `SpmController` for
+  your hardware
 - **[Configuration reference](docs/tip-prep/config.md)** — every section and
   field of the tip-prep config, pulse strategies, stability checking, TCP
   channel mapping, with working configs in `configs/`
@@ -114,11 +117,16 @@ As a library: `cargo add rusty-tip`.
 - **[Experiment logs](docs/experiment-log.md)** — the JSONL format every run
   writes
 - **[How tip preparation works](docs/tip-prep/algorithm.md)** — the routine,
-  cycle by cycle
+  cycle by cycle, with its full state machine
+- **[Finding CuOx rows](docs/cuox-finder.md)** — `cuox-finder` and the row
+  detector behind it
 - **[Constant-distance scanning](docs/const-distance-scan.md)** — planning a tip
   trajectory from a topograph with the rolling-ellipsoid construction, and
   exporting maps for Gwyddion
 - **[CHANGELOG](CHANGELOG.md)** — release notes
+
+Work in progress lives in [docs/plans/](docs/plans/), currently the plan
+for an [O-terminated tip](docs/plans/o-tip-pickup.md).
 
 ## Requirements (Nanonis backend)
 
