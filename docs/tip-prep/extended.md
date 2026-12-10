@@ -132,71 +132,84 @@ sequenceDiagram
     end
 ```
 
-## 3. Proposed extension: oxygen pickup and shape check
+## 3. Proposed extension: CuOx tip by dipping into the oxide rows
 
-Draft. The new phases come after `Completed` in today's routine. "Sharp
-and stable" becomes the precondition for functionalizing, not the end of
-the run.
+Draft. The sample is Cu(110) with CuOx added-row stripes. The goal is a
+tip with a single O atom on the apex, picked up by dipping the tip into an
+oxide row, and then confirmed to be still sharp and symmetric. The new
+phases come after `Completed` in today's routine: "sharp and stable"
+becomes the precondition for the dip, not the end of the run.
 
 ```mermaid
 stateDiagram-v2
     direction TB
     [*] --> Conditioning
     Conditioning: Conditioning<br/>(today's routine, part 1)
-    Conditioning --> FindSite: sharp + stable
+    Conditioning --> FindRows: sharp + stable
     Conditioning --> Cleanup: budget / error
 
-    FindSite: FindSite<br/>move to O-covered area,<br/>overview scan, pick target
-    FindSite --> Pickup: target found
-    FindSite --> FindSite: no target, new area
+    FindRows: FindRows<br/>overview scan,<br/>CuoxRowDetector → bands,<br/>pick dip point on a band
+    FindRows --> Dip: band found
+    FindRows --> FindRows: no band → coarse step, new area
 
-    Pickup: Pickup<br/>position over O, pickup<br/>protocol (pulse / approach)
-    Pickup --> VerifyTermination
+    Dip: Dip<br/>set_position over the row,<br/>tip_shaper: feedback off,<br/>Z down by depth, retract
+    Dip --> Image
 
-    VerifyTermination: VerifyTermination<br/>did the apex change as expected?<br/>(Δf step, image of the site)
+    Image: Image<br/>rescan the same frame
+    Image --> VerifyTermination
+
+    VerifyTermination: VerifyTermination<br/>bands featureless → checkerboard?<br/>(+ Δf / current change)
     VerifyTermination --> ShapeCheck: O on apex
-    VerifyTermination --> Pickup: not picked up, attempts left
-    VerifyTermination --> FindSite: target gone / attempts used up
+    VerifyTermination --> Dip: unchanged, attempts left<br/>(new point, maybe deeper)
+    VerifyTermination --> FindRows: attempts used up
 
-    ShapeCheck: ShapeCheck<br/>image reference feature,<br/>judge sharp + symmetric
+    ShapeCheck: ShapeCheck<br/>same image: checkerboard round,<br/>single, not smeared
     ShapeCheck --> Done: sharp and symmetric
-    ShapeCheck --> DropAndRetry: O on apex but asymmetric / double
-    ShapeCheck --> Conditioning: blunt or apex lost
-
-    DropAndRetry: drop termination<br/>(pulse over clean area)
-    DropAndRetry --> FindSite
+    ShapeCheck --> Conditioning: blunt, double, asymmetric,<br/>or Cu cluster picked up
 
     Done --> Cleanup
     Cleanup --> [*]
 ```
 
+How the existing pieces line up with the states:
+
+| State | Exists today | Missing |
+|---|---|---|
+| FindRows | `scan_frame_data_grab`, `CuoxRowDetector` (bands with centre and edges, used offline by `cuox-finder`) | pixel → stage coordinates, choosing a point away from earlier dips |
+| Dip | `SpmController::tip_shaper` and the `TipShape` action (Nanonis Tip Shaper: feedback off, Z by `tip_lift_m`, bias, retract, restore) | a pickup preset: depth, bias, timing |
+| VerifyTermination | `CuoxRowDetector` docs already name the signal: Cu tip images the bands dark and featureless, an O tip as a textured checkerboard | a texture score that separates the two, not only band detection |
+| ShapeCheck | nothing | a symmetry/sharpness verdict on the checkerboard |
+
 What this changes structurally:
 
 - Everything after `Conditioning` needs **images**, not just one Δf value.
-  The routine today never scans for evaluation, only during the stability
-  sweep. So the extension needs a scan-and-evaluate step (`Rt::scan()` plus
-  an `Analyzer`/classifier boundary) that today's runner does not call.
-- `ShapeCheck` is where an image model would plug in: the `Classifier`
-  trait from the workbench handoff, or a model from spm-transformer-rs or
-  co-tip-net. co-tip-net's `SYMMETRY_PLAN.md` already found that the
-  inertia ratio and rotational autocorrelation do not separate good from
-  bad CO tips. Symmetry therefore probably needs a learned verdict, not a
-  hand-made metric.
-- The single runner would become a sequence of routines (Conditioning →
-  Functionalize → Verify), each with its own outcome type. The harness
+  Today's runner never scans for evaluation, only during the stability
+  sweep. Each image state is scan → analyzer → decision. The `Analyzer`
+  trait already has that shape and stays free of hardware.
+- One image after the dip can feed both `VerifyTermination` and
+  `ShapeCheck`. The first asks *is there a checkerboard*, the second asks
+  *does it look right*.
+- For symmetry, co-tip-net's `SYMMETRY_PLAN.md` found that the inertia
+  ratio and rotational autocorrelation do not separate good from bad CO
+  tips. On the CuOx checkerboard a hand-made metric may do better, since
+  the lattice is periodic: a doubled or tilted apex shows up as ghost
+  spots or an anisotropic spot shape against a known lattice. Otherwise
+  this is where a classifier goes.
+- The single runner becomes a sequence of routines (Conditioning →
+  CuOx pickup), each with its own outcome type. The harness
   (`run_routine`, cleanup) already works per routine.
 
 ### Open questions
 
-1. Which system: O on Cu(110) (added rows, giving a CuOx tip) or a single
-   O adatom? That decides FindSite and the pickup protocol.
-2. How is the pickup done: a bias pulse over the O, a controlled approach
-   or indentation, or a lateral manipulation?
-3. How do we tell the O is on the apex: a Δf step, a contrast change in
-   the image, or both?
-4. Is "still sharp and symmetric" judged on the functionalized tip (after
-   pickup), or also before it as a gate? The word "still" suggests after.
-5. On a failed shape check, can the O be dropped and the metal apex
-   reused, or is it always back to Conditioning?
-6. Budgets: does the pickup share the cycle/time budget with conditioning,
-   or does it get its own?
+1. Dip parameters: fixed depth and bias, or a strategy that goes deeper
+   with each failed attempt, like the pulse strategies?
+2. Where on the row: band centre or edge? And how far from earlier dip
+   marks?
+3. Does the dip itself reshape the apex enough that Conditioning first is
+   wasted, or is a sharp metal tip a precondition for a clean pickup?
+4. Do we only check the tip after the pickup ("still sharp"), or also
+   gate the dip on an image of the Cu tip?
+5. On a bad shape: can the O be dropped (pulse over clean Cu) and the dip
+   retried, or is it always back to Conditioning?
+6. Budgets: does the pickup share the cycle and time budget with
+   conditioning, or get its own?
