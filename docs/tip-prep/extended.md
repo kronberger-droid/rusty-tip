@@ -143,31 +143,37 @@ becomes the precondition for the dip, not the end of the run.
 ```mermaid
 stateDiagram-v2
     direction TB
+
     [*] --> Conditioning
+
     Conditioning: Conditioning<br/>Δf sharp + stable
     Conditioning --> FindRows: sharp
-    Conditioning --> Cleanup: budget,<br/>error
+    Conditioning --> Cleanup: budget spent,<br/>error
 
     FindRows: FindRows<br/>overview scan,<br/>find bands
-    FindRows --> Dip: band
-    FindRows --> FindRows: none:<br/>new area
+    FindRows --> Dip: band found
+    FindRows --> FindRows: none,<br/>move to new area
 
-    Dip: Dip<br/>Tip Shaper<br/>into a row
-    Dip --> Image
+    Dip: Dip<br/>Tip Shaper into a row
+    Dip --> Image: Δf shift<br/>out of range
+    Dip --> Dip: Δf shift<br/>in range
 
-    Image: Image<br/>rescan frame
-    Image --> VerifyTermination
+    Image: Image<br/>move off dip point,<br/>rescan frame
+    Image --> Classify: mean Δf in range
+    Image --> Conditioning: mean Δf out of range
+    Image --> Image: no CuOx row,<br/>rescan
 
-    VerifyTermination: VerifyTermination<br/>checkerboard<br/>on the bands?
-    VerifyTermination --> ShapeCheck: O on apex
-    VerifyTermination --> Dip: no,<br/>retry
-    VerifyTermination --> FindRows: no,<br/>give up
+    Classify: Classify<br/>termination + symmetry
+    Classify --> Fingerprint: O-terminated,<br/>symmetric
+    Classify --> Dip: metal,<br/>symmetric
+    Classify --> Conditioning: bad or<br/>asymmetric
 
-    ShapeCheck: ShapeCheck<br/>single, round,<br/>not smeared?
-    ShapeCheck --> Done: good
-    ShapeCheck --> Conditioning: bad
+    Fingerprint: Fingerprint
+    Fingerprint --> [*]: real run,<br/>good fingerprint
+    Fingerprint --> Conditioning: real run,<br/>bad fingerprint
+    Fingerprint --> [*]: test run,<br/>fingerprint saved
 
-    Done --> Cleanup
+    Cleanup: Cleanup
     Cleanup --> [*]
 
     classDef done fill:#d4edda,stroke:#2e7d32
@@ -175,7 +181,7 @@ stateDiagram-v2
     classDef missing fill:#f8d7da,stroke:#b71c1c
     class Conditioning,Cleanup done
     class FindRows,Dip,Image partial
-    class VerifyTermination,ShapeCheck missing
+    class Classify,Fingerprint missing
 ```
 
 Green: exists in rusty-tip. Amber: building blocks exist, not wired.
@@ -186,12 +192,19 @@ What the short labels stand for:
 - **FindRows** runs `CuoxRowDetector` on an overview scan and picks a dip
   point on a band; with no band it takes a coarse step to a new area.
 - **Dip** moves the tip over that point (`set_position`) and runs the Tip
-  Shaper: feedback off, Z down by the dip depth, retract.
-- **VerifyTermination** asks whether the bands turned from featureless to
-  checkerboard, and logs the Δf and current step. *Retry* is a new point
-  on the band, possibly deeper; *give up* is after the attempts run out.
-- **ShapeCheck** judges the same image. *Bad* is blunt, double, asymmetric
-  or a picked-up Cu cluster.
+  Shaper: feedback off, Z down by the dip depth, retract. A Δf shift
+  inside the range means nothing happened at the apex, so it dips again.
+- **Image** moves off the dip point and rescans. A mean Δf out of range
+  means the dip damaged the tip; a frame without a CuOx row is rescanned.
+- **Classify** judges that image in one step, for termination and
+  symmetry, into three classes: O-terminated and symmetric, metal and
+  symmetric (pickup missed, dip again), bad or asymmetric (recondition).
+  *Bad* covers blunt, double, tilted or a picked-up Cu cluster.
+- **Fingerprint** checks the tip against a reference fingerprint in a real
+  run. A test run records the fingerprint instead.
+
+The same diagram, next to the Conditioning routine, is in
+[routines.md](routines.md).
 
 How the existing pieces line up with the states:
 
@@ -199,8 +212,9 @@ How the existing pieces line up with the states:
 |---|---|---|
 | FindRows | `scan_frame_data_grab`, `CuoxRowDetector` (bands with centre and edges, used offline by `cuox-finder`) | pixel → stage coordinates, choosing a point away from earlier dips |
 | Dip | `SpmController::tip_shaper` and the `TipShape` action (Nanonis Tip Shaper: feedback off, Z by `tip_lift_m`, bias, retract, restore) | a pickup preset: depth, bias, timing |
-| VerifyTermination | `CuoxRowDetector` docs already name the signal: Cu tip images the bands dark and featureless, an O tip as a textured checkerboard | a texture score that separates the two, not only band detection |
-| ShapeCheck | nothing | a symmetry/sharpness verdict on the checkerboard |
+| Image | scan handles | a scan-and-analyze step in a routine |
+| Classify | for termination, `CuoxRowDetector` docs already name the signal: Cu tip images the bands dark and featureless, an O tip as a textured checkerboard; for symmetry, nothing | a classifier with the three classes, or a texture score plus a symmetry verdict on the checkerboard |
+| Fingerprint | nothing | what the fingerprint is, a reference to compare against, a threshold |
 
 What this changes structurally:
 
@@ -208,9 +222,9 @@ What this changes structurally:
   Today's runner never scans for evaluation, only during the stability
   sweep. Each image state is scan → analyzer → decision. The `Analyzer`
   trait already has that shape and stays free of hardware.
-- One image after the dip can feed both `VerifyTermination` and
-  `ShapeCheck`. The first asks *is there a checkerboard*, the second asks
-  *does it look right*.
+- One image after the dip answers both questions in `Classify`: *is there
+  a checkerboard* and *does it look right*. Checks A and B in
+  [image-checks.md](image-checks.md) are those two questions.
 - For symmetry, co-tip-net's `SYMMETRY_PLAN.md` found that the inertia
   ratio and rotational autocorrelation do not separate good from bad CO
   tips. On the CuOx checkerboard a hand-made metric may do better, since

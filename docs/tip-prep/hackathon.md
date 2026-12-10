@@ -22,31 +22,37 @@ Red: does not exist yet.
 ```mermaid
 stateDiagram-v2
     direction TB
+
     [*] --> Conditioning
+
     Conditioning: Conditioning<br/>Δf sharp + stable
     Conditioning --> FindRows: sharp
-    Conditioning --> Cleanup: budget,<br/>error
+    Conditioning --> Cleanup: budget spent,<br/>error
 
     FindRows: FindRows<br/>overview scan,<br/>find bands
-    FindRows --> Dip: band
-    FindRows --> FindRows: none:<br/>new area
+    FindRows --> Dip: band found
+    FindRows --> FindRows: none,<br/>move to new area
 
-    Dip: Dip<br/>Tip Shaper<br/>into a row
-    Dip --> Image
+    Dip: Dip<br/>Tip Shaper into a row
+    Dip --> Image: Δf shift<br/>out of range
+    Dip --> Dip: Δf shift<br/>in range
 
-    Image: Image<br/>rescan frame
-    Image --> VerifyTermination
+    Image: Image<br/>move off dip point,<br/>rescan frame
+    Image --> Classify: mean Δf in range
+    Image --> Conditioning: mean Δf out of range
+    Image --> Image: no CuOx row,<br/>rescan
 
-    VerifyTermination: VerifyTermination<br/>checkerboard<br/>on the bands?
-    VerifyTermination --> ShapeCheck: O on apex
-    VerifyTermination --> Dip: no,<br/>retry
-    VerifyTermination --> FindRows: no,<br/>give up
+    Classify: Classify<br/>termination + symmetry
+    Classify --> Fingerprint: O-terminated,<br/>symmetric
+    Classify --> Dip: metal,<br/>symmetric
+    Classify --> Conditioning: bad or<br/>asymmetric
 
-    ShapeCheck: ShapeCheck<br/>single, round,<br/>not smeared?
-    ShapeCheck --> Done: good
-    ShapeCheck --> Conditioning: bad
+    Fingerprint: Fingerprint
+    Fingerprint --> [*]: real run,<br/>good fingerprint
+    Fingerprint --> Conditioning: real run,<br/>bad fingerprint
+    Fingerprint --> [*]: test run,<br/>fingerprint saved
 
-    Done --> Cleanup
+    Cleanup: Cleanup
     Cleanup --> [*]
 
     classDef done fill:#d4edda,stroke:#2e7d32
@@ -54,7 +60,7 @@ stateDiagram-v2
     classDef missing fill:#f8d7da,stroke:#b71c1c
     class Conditioning,Cleanup done
     class FindRows,Dip,Image partial
-    class VerifyTermination,ShapeCheck missing
+    class Classify,Fingerprint missing
 ```
 
 | Step | Exists | Missing |
@@ -63,11 +69,11 @@ stateDiagram-v2
 | FindRows | `scan_frame_data_grab`, `CuoxRowDetector` (offline only) | pixel → tip position, choice of dip point |
 | Dip | `tip_shaper` / `TipShape` action | a pickup preset (depth, bias, timing) |
 | Image | scan handles | a scan-and-analyze step in a routine |
-| VerifyTermination | the signal is known: Cu tip images the bands featureless, O tip as a checkerboard | a score or model, a threshold |
-| ShapeCheck | nothing | a criterion that experts agree on, then a score or model |
+| Classify | termination: the signal is known, Cu tip images the bands featureless, O tip as a checkerboard; symmetry: nothing | three classes (O and symmetric, metal and symmetric, bad or asymmetric): a score or model, a criterion experts agree on |
+| Fingerprint | nothing | what the fingerprint is, a reference, a threshold |
 
-The two image checks are where machine learning is needed, and where the
-experts decide what "right" means.
+Classify is where machine learning is needed, and where the experts
+decide what "right" means.
 
 ## Questions for AFM experts
 
@@ -147,5 +153,5 @@ the options in [image-checks.md](image-checks.md).
 |---|---|---|
 | Before | causal model checked on the real tip-change images; `Analyzer` step callable from a routine; a dip preset that works by hand; archived frames collected | a mock run goes Conditioning → Dip → Image |
 | Day 1 | routine runs on the real instrument up to Image; experts label archived and new frames | first 20 to 30 labelled pre/post pairs |
-| Day 2 | thresholds for the hand-made termination check; first shape criterion; logging of every dip | the routine decides VerifyTermination on its own, operator confirms |
+| Day 2 | thresholds for the hand-made termination check; first shape criterion; logging of every dip | the routine classifies on its own, operator confirms |
 | Day 3 | train and validate the chosen model on the collected frames, or keep collecting | **A** a validated model, or **B** a routine plus a dataset and a validated architecture |

@@ -2,8 +2,10 @@
 
 Two checks on the rescan after the dip (rusty-tip `docs/tip-prep/extended.md`, part 3):
 
-- Check A, VerifyTermination: is there an O atom on the apex now?
-- Check B, ShapeCheck: is the O-terminated tip still single, sharp and symmetric?
+- Check A, termination: is there an O atom on the apex now?
+- Check B, shape: is the O-terminated tip still single, sharp and symmetric?
+
+The routine asks both in one state, `Classify`, with three outcomes: O-terminated and symmetric, metal and symmetric, bad or asymmetric ([routines.md](routines.md)). The options below still apply to each question; a single classifier can also learn both at once.
 
 Facts the options lean on:
 
@@ -18,7 +20,7 @@ Citations: only items of the Zotero collection "Line-wise tip-state classificati
 
 Effort: S is a day or two on top of existing code, M a week or needs a modest labelled set, L needs a new dataset, a new model or both.
 
-## 1. Check A: VerifyTermination
+## 1. Check A: termination
 
 | Option | What it measures, how | Input | Labels / training | Strengths | Risks, failure modes | Effort | Reuse |
 |---|---|---|---|---|---|---|---|
@@ -46,7 +48,7 @@ Effort: S is a day or two on top of existing code, M a week or needs a modest la
 | Simulated training data | lattice model convolved with Cu-like (blurred, featureless) and O-like (sharp, contrast-inverting) tips, plus noise and artefacts | synthetic images | free | exact labels; covers rare failures | STM contrast with an O tip is electronic, not geometric; the sim-to-real gap is open (Villarrubia 1997 is geometric only); Kolev 2025, Zhao 2026, Kocur 2023, Millan-Solsona 2026, Tobin 2017 as precedents | M-L | none |
 | Human in the loop | operator confirms the verdict in the GUI or log; every confirmation becomes a label | full image | operator time | safe from day one; builds the dataset the learned options need | slows unattended runs; labels drift between operators | S | event log, control server |
 
-## 2. Check B: ShapeCheck
+## 2. Check B: shape
 
 | Option | What it measures, how | Input | Labels / training | Strengths | Risks, failure modes | Effort | Reuse |
 |---|---|---|---|---|---|---|---|
