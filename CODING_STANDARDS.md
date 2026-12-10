@@ -1,7 +1,7 @@
 # Coding standards
 
 Read at review time. Formatting, clippy (`-D warnings`, CI's flags) and
-spelling are enforced by CI and `.githooks/pre-push`; this file covers the
+spelling are enforced by CI; this file covers the
 judgement calls tooling cannot make.
 
 ## Library
