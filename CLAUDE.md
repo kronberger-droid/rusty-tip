@@ -9,7 +9,8 @@ client is the sibling repo `../nanonis-rs`; its TCP command reference is
 - "The GUI" or "the workbench" is `rusty-tip-gui`. It needs
   `--features gui`; `cuox-finder` needs `--features cuox`.
 - Work inside `nix develop`, which carries CI's stable toolchain and `typos`.
-  `.githooks/pre-push` runs fmt, clippy with CI's flags, and typos.
+  CI checks fmt, clippy (`--all-targets --features gui,cuox -- -D warnings`)
+  and typos; nothing runs them locally on push, so run them before pushing.
 - CI also runs `cargo test --all-targets` and `cargo test --doc` (the first
   skips doctests). Run both when a change touches tests or doc examples.
 - After an intended log-format change, refresh snapshots with
