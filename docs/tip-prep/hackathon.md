@@ -21,7 +21,7 @@ Red: does not exist yet.
 
 ```mermaid
 stateDiagram-v2
-    direction LR
+    direction TB
     [*] --> Conditioning
     Conditioning: Conditioning<br/>pulse until Δf sharp + stable
     Conditioning --> FindRows
