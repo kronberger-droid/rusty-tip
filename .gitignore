@@ -9,6 +9,19 @@ experiments/
 result
 const-distance-out/
 
+# Obsidian: UI state that changes on every use
+.obsidian/workspace.json
+.obsidian/workspace-mobile.json
+.obsidian/graph.json
+# personal look and keys
+.obsidian/appearance.json
+.obsidian/hotkeys.json
+.obsidian/themes/
+# plugin code is reinstalled from community-plugins.json; keep each plugin's settings
+.obsidian/plugins/*/*
+!.obsidian/plugins/*/data.json
+.trash/
+
 # `const-distance baseline` writes here by default. Scoped deliberately: real
 # GUI-saved .mpas files are the only specification of an undocumented format,
 # so they stay committable.
