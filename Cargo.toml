@@ -15,7 +15,6 @@ readme = "README.md"
 # icon's raw pixels are compiled in.
 exclude = [
     ".github/",
-    ".githooks/",
     ".helix",
     ".envrc",
     ".ignore",

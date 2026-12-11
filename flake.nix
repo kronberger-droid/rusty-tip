@@ -124,11 +124,6 @@
           ++ guiDeps;
 
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath guiDeps;
-
-        shellHook = ''
-          # Activate the repo's git hooks (pre-push mirrors the CI gate).
-          git config core.hooksPath .githooks 2>/dev/null || true
-        '';
       };
 
       # The workbench in a headless sway, driven over VNC, for screenshots
