@@ -13,10 +13,6 @@ const-distance-out/
 .obsidian/workspace.json
 .obsidian/workspace-mobile.json
 .obsidian/graph.json
-# personal look and keys
-.obsidian/appearance.json
-.obsidian/hotkeys.json
-.obsidian/themes/
 # plugin code is reinstalled from community-plugins.json; keep each plugin's settings
 .obsidian/plugins/*/*
 !.obsidian/plugins/*/data.json

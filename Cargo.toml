@@ -26,6 +26,7 @@ exclude = [
     "flake.nix",
     "flake.lock",
     "dev/",
+    ".obsidian/",
     "settings/",
     "docs/gui-workbench-handoff.md",
     "assets/branding/hicolor/",
