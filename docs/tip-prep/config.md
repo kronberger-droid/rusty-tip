@@ -1,8 +1,7 @@
 # Configuration reference
 
-`tip-prep` and the workbench's Tip prep tool read a TOML file; see `configs/` in the
-repository for working examples. Every field below that shows a value has that
-value as its default, so a config only needs the fields it wants to change.
+`tip-prep` and the workbench's Tip prep tool read a TOML file; see `configs/` in the repository for working examples.
+Every field below that shows a value has that value as its default, so a config only needs the fields it wants to change.
 Fields without a default are required.
 
 ## `[nanonis]` — connection
@@ -18,14 +17,13 @@ motor_z_approach = "plus"             # which coarse Z direction moves the tip t
                                       # "plus" (Z+ approaches, Z- retracts) or "minus"
 ```
 
-Every Z step count in the routine is signed against `motor_z_approach`:
-positive approaches, negative retracts. The workbench edits these two on
-its Connection page, next to the TCP channel mapping.
+Every Z step count in the routine is signed against `motor_z_approach`: positive approaches, negative retracts.
+The workbench edits these two on its Connection page, next to the TCP channel mapping.
 
 ## `[data_acquisition]` — TCP data stream
 
-How the signal stream is acquired. The thresholds a reading is *judged*
-against live in `[tip_prep.signal_stability]`, not here.
+How the signal stream is acquired.
+The thresholds a reading is *judged* against live in `[tip_prep.signal_stability]`, not here.
 
 ```toml
 [data_acquisition]
@@ -34,15 +32,10 @@ sample_rate = 1000          # required; stream rate to ask for (Hz)
 stable_signal_samples = 100 # samples per batch of the landing gate
 ```
 
-The TCP logger delivers its base rate divided by an integer, so the nearest
-such rate to `sample_rate` is what arrives: on a 2 kHz base, 1000 or 667 Hz
-but not 800. The controller works out the divisor from the RT frequency,
-measures what the stream delivers, corrects the divisor once if the guess
-was off, and logs the result. The rate it records, and the drift gate
-uses, is the nominal base over divisor once the measurement has confirmed
-it, since that is exact where the measurement carries packet-timing
-jitter. A request that had to be rounded costs nothing but a warning at
-startup.
+The TCP logger delivers its base rate divided by an integer, so the nearest such rate to `sample_rate` is what arrives: on a 2 kHz base, 1000 or 667 Hz but not 800.
+The controller works out the divisor from the RT frequency, measures what the stream delivers, corrects the divisor once if the guess was off, and logs the result.
+The rate it records, and the drift gate uses, is the nominal base over divisor once the measurement has confirmed it, since that is exact where the measurement carries packet-timing jitter.
+A request that had to be rounded costs nothing but a warning at startup.
 
 ## `[controllers]` — presets
 
@@ -51,10 +44,8 @@ startup.
 presets_file = "./controllers.toml"  # the preset file, relative to the working directory
 ```
 
-A preset is one controller's parameters under a name, with the operating
-point they were tuned at. The file is `[[presets]]` tables; the repo root's `controllers.toml`,
-where the default path finds it when the tools run from the checkout,
-ships two, a log-current loop for tip prep and a frequency loop for imaging:
+A preset is one controller's parameters under a name, with the operating point they were tuned at.
+The file is `[[presets]]` tables; the repo root's `controllers.toml`, where the default path finds it when the tools run from the checkout, ships two, a log-current loop for tip prep and a frequency loop for imaging:
 
 ```toml
 [[presets]]
@@ -74,17 +65,10 @@ bias_v = 1.0
 note = "CuOx, landings without a peak"
 ```
 
-Applying a preset writes its parameters and keeps the setpoint the loop
-holds, so `setpoint` under `params` is what the gains were tuned at, not
-what gets written. That matters by loop law: a log loop on the current has
-gains that do not depend on the setpoint or the bias, so its preset
-transfers; a linear loop's gain scales with the setpoint and a frequency
-loop's slope changes with distance, bias and amplitude, so those presets
-are only good near their `tuned_at`. The workbench's Controllers page
-lists the file's presets for the selected controller, loads one into the
-form, applies it, deletes it, and saves the form as one with the live
-setpoint, bias and amplitude recorded. The path is on its Connection page
-next to the log directory.
+Applying a preset writes its parameters and keeps the setpoint the loop holds, so `setpoint` under `params` is what the gains were tuned at, not what gets written.
+That matters by loop law: a log loop on the current has gains that do not depend on the setpoint or the bias, so its preset transfers; a linear loop's gain scales with the setpoint and a frequency loop's slope changes with distance, bias and amplitude, so those presets are only good near their `tuned_at`.
+The workbench's Controllers page lists the file's presets for the selected controller, loads one into the form, applies it, deletes it, and saves the form as one with the live setpoint, bias and amplitude recorded.
+The path is on its Connection page next to the log directory.
 
 ## `[tip_prep]` — the routine
 
@@ -120,28 +104,20 @@ reposition_approach_timeout_ms = 300000  # the short approach inside a repositio
 exit_retract_steps = 2            # coarse Z steps back after the final withdraw
 ```
 
-An approach that overruns its budget is stopped, the run ends in an error,
-and the tip is withdrawn. The two budgets differ because a reposition only
-retracts three coarse steps before re-approaching, while the first approach
-of a run starts wherever the tip was left.
+An approach that overruns its budget is stopped, the run ends in an error, and the tip is withdrawn.
+The two budgets differ because a reposition only retracts three coarse steps before re-approaching, while the first approach of a run starts wherever the tip was left.
 
-There is no fixed settle between the coarse steps and the re-approach any
-more. A stick-slip step leaves the stage creeping for a while, and a
-landing on that creep, or any landing the loop is still ringing from,
-shows as a current well off the setpoint for a moment. The approach waits
-on that instead of on a clock: after each landing it reads batches of
-`stable_signal_samples` of the current until the mean sits within
-`landing_tolerance` of the setpoint and the batch's standard deviation and
-drift per second are within the same band. `landing_timeout_ms` bounds the
-wait; when it runs out the landing is taken as done with a warning, which
-is what a fixed wait would have done. Every batch is in the run log as a
-`landing` measurement. One coarse step in x and y is enough to leave the
-last pulse's debris behind; every further step is more creep to wait out.
+There is no fixed settle between the coarse steps and the re-approach any more.
+A stick-slip step leaves the stage creeping for a while, and a landing on that creep, or any landing the loop is still ringing from, shows as a current well off the setpoint for a moment.
+The approach waits on that instead of on a clock: after each landing it reads batches of `stable_signal_samples` of the current until the mean sits within `landing_tolerance` of the setpoint and the batch's standard deviation and drift per second are within the same band.
+`landing_timeout_ms` bounds the wait; when it runs out the landing is taken as done with a warning, which is what a fixed wait would have done.
+Every batch is in the run log as a `landing` measurement.
+One coarse step in x and y is enough to leave the last pulse's debris behind; every further step is more creep to wait out.
 
 ## `[tip_prep.signal_stability]` — when is a reading trusted
 
-Gates a single frequency-shift measurement must pass before the routine
-believes it. Loosen for noisier tips, tighten for cleaner ones.
+Gates a single frequency-shift measurement must pass before the routine believes it.
+Loosen for noisier tips, tighten for cleaner ones.
 
 ```toml
 [tip_prep.signal_stability]
@@ -152,35 +128,25 @@ read_retry_count = 3      # retries with exponential backoff before giving up
 max_unstable_sites = 3    # sites read before an unstable reading ends a round
 ```
 
-A batch is set in time, not in samples: the samples follow from the rate
-the stream actually arrives at, so the gates mean the same at any rate. The
-drift gate is a fitted slope, and a slope's scatter grows steeply as the
-batch gets shorter; on a tenth of a second the 0.5 Hz/s gate rejected the
-noise of a steady signal more than half the time in the noisy regime, on
-half a second it passes it.
+A batch is set in time, not in samples: the samples follow from the rate the stream actually arrives at, so the gates mean the same at any rate.
+The drift gate is a fitted slope, and a slope's scatter grows steeply as the batch gets shorter; on a tenth of a second the 0.5 Hz/s gate rejected the noise of a steady signal more than half the time in the noisy regime, on half a second it passes it.
 
-A batch that is mostly one exact value is refused whatever the gates say:
-that is a PLL at its rail or out of lock, not a reading. A read that finds
-no batch inside the gates within its retries is not used: tip prep moves
-to a fresh site and reads again, up to `max_unstable_sites` sites. When
-none reads stable, it depends on why:
+A batch that is mostly one exact value is refused whatever the gates say: that is a PLL at its rail or out of lock, not a reading.
+A read that finds no batch inside the gates within its retries is not used: tip prep moves to a fresh site and reads again, up to `max_unstable_sites` sites.
+When none reads stable, it depends on why:
 
-- A frozen reading among them, most likely the tip in contact, never gets
-  a pulse; the run stops.
-- Only noisy readings mean a bad tip, so the method's hardest pulse fires
-  once and the tip moves on. A second round of noisy sites stops the run.
+- A frozen reading among them, most likely the tip in contact, never gets a pulse; the run stops.
+- Only noisy readings mean a bad tip, so the method's hardest pulse fires once and the tip moves on.
+  A second round of noisy sites stops the run.
 
-A signal that is not on the TCP stream is polled, one round trip a sample,
-so its batch is capped at 100 samples whatever the duration asks for.
+A signal that is not on the TCP stream is polled, one round trip a sample, so its batch is capped at 100 samples whatever the duration asks for.
 
-`read_timeout_secs` is still accepted so v1-era configs parse, but the read
-path ignores it: a read is bounded by `read_retry_count`.
+`read_timeout_secs` is still accepted so v1-era configs parse, but the read path ignores it: a read is bounded by `read_retry_count`.
 
 ## `[tip_prep.stability]` — is the tip *stable*, not just sharp
 
 Optional verification that a sharp tip survives bias sweeps while scanning.
-When the check fails, the routine fires a maximum-voltage pulse and starts
-over.
+When the check fails, the routine fires a maximum-voltage pulse and starts over.
 
 ```toml
 [tip_prep.stability]
@@ -193,8 +159,8 @@ polarity_mode = "both"           # "positive", "negative", or "both"
 scan_speed_m_s = 5e-9            # scan speed during the check; omit to keep current
 ```
 
-`bias_range` is magnitude-only; `polarity_mode` decides the sign. `"both"`
-runs a positive sweep followed by a negative one.
+`bias_range` is magnitude-only; `polarity_mode` decides the sign.
+`"both"` runs a positive sweep followed by a negative one.
 
 ## `[pulse_method]` — how pulse voltages are chosen
 
@@ -231,11 +197,10 @@ linear_clamp = [-20.0, 0.0]  # [far, near] freq-shift range (Hz)
 polarity = "positive"
 ```
 
-A blunter tip reads further below zero, so the clamp's second value is the end
-nearest the sharp window. There the pulse is the gentlest, `voltage_bounds[0]`,
-and it rises linearly to the hardest, `voltage_bounds[1]`, at the clamp's first
-value. Outside `linear_clamp` the hardest pulse is used, so there is no step at
-the far end. Both pairs are rejected unless the first value is the smaller.
+A blunter tip reads further below zero, so the clamp's second value is the end nearest the sharp window.
+There the pulse is the gentlest, `voltage_bounds[0]`, and it rises linearly to the hardest, `voltage_bounds[1]`, at the clamp's first value.
+Outside `linear_clamp` the hardest pulse is used, so there is no step at the far end.
+Both pairs are rejected unless the first value is the smaller.
 With the example, −1 Hz pulses at 2.25 V and −19 Hz at 6.75 V.
 
 All three variants accept optional random polarity switching:
@@ -259,8 +224,8 @@ verbosity = "info"  # required; trace | debug | info | warn | error
 
 ## `[[tcp_channel_mapping]]` — more signals to stream
 
-The library streams a standard set of signals. Add one by its Nanonis
-signal index:
+The library streams a standard set of signals.
+Add one by its Nanonis signal index:
 
 ```toml
 [[tcp_channel_mapping]]
@@ -268,10 +233,7 @@ nanonis_index = 76  # signal index (0-127)
 tcp_channel = 18    # takes the standard signal on this number off the stream
 ```
 
-The TCP logger is asked for signals by index and announces which column
-each lands in, so `tcp_channel` no longer says where a signal goes. Pick a
-number the standard set does not use to add a signal without losing
-another.
+The TCP logger is asked for signals by index and announces which column each lands in, so `tcp_channel` no longer says where a signal goes.
+Pick a number the standard set does not use to add a signal without losing another.
 
-Signals without any TCP channel mapping still work; reads for them fall back
-to polling instead of the high-rate stream.
+Signals without any TCP channel mapping still work; reads for them fall back to polling instead of the high-rate stream.

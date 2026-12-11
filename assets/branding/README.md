@@ -1,11 +1,11 @@
 # Branding
 
-Pixel-art icon and wordmark for rusty-tip. Everything in this folder is
-generated from the 1× sources in `source/` by `export.py`.
+Pixel-art icon and wordmark for rusty-tip.
+Everything in this folder is generated from the 1× sources in `source/` by `export.py`.
 
-The icon is drawn at 24×24. 24, 48, 96 and 192 are exact scales. 32, 64, 128,
-256 and 512 use the largest multiple of 24 that fits, centred with a
-transparent margin (75 % fill at 32 and 64, 94 % from 128 up).
+The icon is drawn at 24×24.
+24, 48, 96 and 192 are exact scales.
+32, 64, 128, 256 and 512 use the largest multiple of 24 that fits, centred with a transparent margin (75 % fill at 32 and 64, 94 % from 128 up).
 
 | Path | What |
 |---|---|
@@ -36,14 +36,12 @@ nix shell nixpkgs#python3Packages.pillow -c python3 assets/branding/export.py
 </p>
 ```
 
-The palette was picked to read on both GitHub themes, so one transparent image
-is enough. The social card is uploaded under *Settings → General → Social
-preview*; it isn't read from the repo.
+The palette was picked to read on both GitHub themes, so one transparent image is enough.
+The social card is uploaded under *Settings → General → Social preview*; it isn't read from the repo.
 
 ## GUI window icon (eframe 0.33)
 
-The `.rgba` files are raw pixels, so `include_bytes!` is all that's needed: no
-PNG decoder, no extra feature on eframe.
+The `.rgba` files are raw pixels, so `include_bytes!` is all that's needed: no PNG decoder, no extra feature on eframe.
 
 ```rust
 let icon = egui::IconData {
@@ -59,10 +57,9 @@ let options = eframe::NativeOptions {
 };
 ```
 
-`with_icon` works on X11 and Windows. **Wayland ignores it**: the compositor
-looks up the icon through the desktop entry whose name matches the app id. So
-`with_app_id("rusty-tip")`, `rusty-tip.desktop` and the `hicolor/` icons have
-to be installed together for niri/sway to show it.
+`with_icon` works on X11 and Windows.
+**Wayland ignores it**: the compositor looks up the icon through the desktop entry whose name matches the app id.
+So `with_app_id("rusty-tip")`, `rusty-tip.desktop` and the `hicolor/` icons have to be installed together for niri/sway to show it.
 
 ## Linux install (flake)
 
@@ -75,18 +72,17 @@ postInstall = ''
 ```
 ## Windows `.exe` icon
 
-The icon shown in Explorer and the taskbar comes from a resource compiled into
-the binary, which needs a step in `build.rs`. Options:
+The icon shown in Explorer and the taskbar comes from a resource compiled into the binary, which needs a step in `build.rs`.
+Options:
 
-- **`embed-resource`** (build-dep): compiles `rusty-tip.rc` with the platform
-  resource compiler. Small, does one thing; the `.rc` file is already here.
-- **`winresource`**: generates the resource from Cargo metadata (icon plus
-  version info, product name). More convenient, more dependencies.
-- **Skip it**: the window icon from `with_icon` still shows in the taskbar
-  while the app runs. Only the `.exe` file in Explorer stays generic.
+- **`embed-resource`** (build-dep): compiles `rusty-tip.rc` with the platform resource compiler.
+  Small, does one thing; the `.rc` file is already here.
+- **`winresource`**: generates the resource from Cargo metadata (icon plus version info, product name).
+  More convenient, more dependencies.
+- **Skip it**: the window icon from `with_icon` still shows in the taskbar while the app runs.
+  Only the `.exe` file in Explorer stays generic.
 
-Either way, gate it on the *target*, not the host, since `cfg!(windows)` in a
-build script describes the machine running the build:
+Either way, gate it on the *target*, not the host, since `cfg!(windows)` in a build script describes the machine running the build:
 
 ```rust
 if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

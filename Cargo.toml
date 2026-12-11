@@ -26,7 +26,7 @@ exclude = [
     "flake.lock",
     "dev/",
     "settings/",
-    "docs/gui-workbench-handoff.md",
+    "docs/plans/",
     "assets/branding/hicolor/",
     "assets/branding/social/",
     "assets/branding/logo/",
