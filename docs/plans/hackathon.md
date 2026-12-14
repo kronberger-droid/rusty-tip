@@ -34,7 +34,7 @@ stateDiagram-v2
 
     Dip: Dip<br/>Tip Shaper into a row
     Dip --> Image: Δf shift<br/>out of range
-    Dip --> Dip: Δf shift<br/>in range
+    Dip --> Dip: Δf shift<br/>in range & dip deeper
 
     Image: Image<br/>move off dip point,<br/>rescan frame
     Image --> Classify: mean Δf in range
@@ -42,9 +42,8 @@ stateDiagram-v2
     Image --> Image: no CuOx row,<br/>rescan
 
     Classify: Classify<br/>termination + symmetry
-    Classify --> Fingerprint: O-terminated,<br/>symmetric
-    Classify --> Dip: metal,<br/>symmetric
-    Classify --> Conditioning: bad or<br/>asymmetric
+    Classify --> Fingerprint: O-terminated
+    Classify --> Dip: metal
 
     Fingerprint: Fingerprint
     Fingerprint --> [*]: real run,<br/>good fingerprint
