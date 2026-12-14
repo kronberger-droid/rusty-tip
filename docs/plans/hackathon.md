@@ -67,10 +67,72 @@ stateDiagram-v2
 | FindRows | `scan_frame_data_grab`, `CuoxRowDetector` (offline only) | pixel → tip position, choice of dip point |
 | Dip | `tip_shaper` / `TipShape` action | a pickup preset (depth, bias, timing) |
 | Image | scan handles | a scan-and-analyze step in a routine |
-| Classify | termination: the signal is known, Cu tip images the bands featureless, O tip as a checkerboard; symmetry: nothing | three classes (O and symmetric, metal and symmetric, bad or asymmetric): a score or model, a criterion experts agree on |
+| Classify | termination: the signal is known, Cu tip images the bands featureless, O tip as a checkerboard; shape is left to the fingerprint | a score or model that says whether a fingerprint is worth taking, see [Labels from the fingerprint](#labels-from-the-fingerprint) |
 | Fingerprint | nothing | what the fingerprint is, a reference, a threshold |
 
 Classify is where machine learning is needed, and where the experts decide what "right" means.
+
+## Labels from the fingerprint
+
+The image model only answers one question: is it worth taking a fingerprint here?
+The fingerprint decides whether the tip is good, and its verdict becomes the label of the image taken before it.
+Nobody labels images by hand.
+
+Rules the data collection has to follow, since they cannot be repaired afterwards:
+
+- **Fingerprint every tip while collecting, also the ones that look like metal.**
+  If the model or the operator already filters, the set never shows which good tips were thrown away.
+  Once the gate is in use, still fingerprint a random share of the tips it rejects (10 to 20 %) and log that they were random.
+- **Store the raw fingerprint, not only fine / not fine.**
+  What counts as fine will change, and with the raw data old images can be labelled again.
+- **Keep the pre-dip frame with every post-dip frame.**
+  The pair shows what the dip changed, which the post-dip frame alone does not.
+- **Log the termination separately.**
+  "Not fine" covers both a metal tip (dip again) and a damaged one (recondition), and the routine needs to know which.
+- **Check that the fingerprint leaves the tip alone.**
+  A short rescan afterwards on some tips is enough; if the tip changed, the label does not belong to the image.
+- **Split training and test by tip, not by frame.**
+  Frames of one tip between two dips are near copies, and splitting them across both sets makes any model look good.
+
+The gate does not need to be accurate, only to save time.
+With p the predicted chance of a good fingerprint, take one when p > t_f / t_g, where t_f is the time for one fingerprint and t_g the time to get the next good tip.
+A fingerprint is probably much quicker than finding the next good tip, so the gate should let most tips through and only stop the clear failures.
+
+In the diagram a test run ends after one fingerprint.
+Collecting needs it to carry on with the next dip or with Conditioning.
+
+## What the tip degradation challenge can teach this routine
+
+The hackathon prescribes its challenges, so the plan is to enter 3.10, SPM tip degradation detection, with the causal model of spm-transformer-rs.
+The task: lines of an AFM scan arrive one by one, and the model has to flag the line where the tip degraded and say how.
+Its data comes from a simulator that is part of the package, so labelled scans are nearly free there and scarce here.
+
+**The shared question is whether the tip changed compared with a moment ago.**
+In the challenge the reference is the earlier part of the same scan.
+Here it is the pre-dip frame: feed its lines first, then the post-dip lines, and the dip is a change at a known line.
+No change means still metal, so dip again.
+
+| Question to answer in the challenge | What it decides here |
+|---|---|
+| How does the score grow with the number of training scans (50, 150, 500, 5000)? | A first idea of how many dips a trained model needs, and whether hand-made metrics have to carry the first weeks |
+| Does attention over earlier lines beat a causal convolution? | Which model gets the pre-dip and post-dip lines |
+| Does the model still work on a surface type left out of training? | Whether comparing with a reference makes it independent of the surface |
+| Does training on simulated changes help on the real H:Si tip changes? | Whether simulation is worth building for CuOx |
+| How many lines until the model is sure, at 5 % false alarms? | Whether the rescan can stop early |
+
+The third and fourth need runs the challenge does not ask for, and are the ones worth most here.
+
+What carries over as code:
+
+- A line encoder that keeps the full width, the heights in nm and both scan directions.
+- The scoring: set the threshold at a fixed false-alarm rate, then count a miss as a full-length delay.
+- A per-line output for "has changed" next to the kind of change.
+
+What does not carry over:
+
+- **The trained weights.** The challenge has 1 or 5 nm per pixel and a purely geometric tip; the O contrast is electronic and at atomic scale.
+- **The termination itself.** Nothing in the challenge resembles Cu against O.
+- **Any claim about real tips.** Even its experimental surfaces are scanned with a simulated tip.
 
 ## Questions for AFM experts
 
