@@ -7,8 +7,9 @@ Two checks on the rescan after the dip ([o-tip-pickup.md](o-tip-pickup.md)):
 - Check A, termination: is there an O atom on the apex now?
 - Check B, shape: is the O-terminated tip still single, sharp and symmetric?
 
-The routine asks both in one state, `Classify`, with three outcomes: O-terminated and symmetric, metal and symmetric, bad or asymmetric.
-The options below still apply to each question; a single classifier can also learn both at once.
+The routine's `Classify` step only needs check A, as a quick gate before the fingerprint.
+The fingerprint judges the shape, so the options for check B are for later, if fingerprints cost too much time on badly shaped tips.
+A single classifier can also learn both at once.
 
 Facts the options lean on:
 
@@ -21,8 +22,10 @@ Facts the options lean on:
   A before/after pair of the same area is free.
 - co-tip-net `SYMMETRY_PLAN.md`: inertia eigenvalue ratio and rotational autocorrelation did not separate good from bad CO tips on single 16x16 patches; the classes interleave completely.
   The conclusion there was that tip quality sits in local intensity structure (peak sharpness, ring contrast, falloff), not in global geometric symmetry.
-- spm-transformer-rs `RESEARCH.md` 3.10/3.11: on Gordon's H:Si data a causal line model reaches 0.86 AUROC after 16 of 128 lines and 0.93 at the end, against 0.93 for a CNN.
-  It does not follow a tip change inside a scan (0.21 balanced accuracy on the new class 32 lines after a splice).
+- spm-transformer-rs `RESEARCH.md` 3.10 to 3.12: on Gordon's H:Si data a causal line model reaches 0.86 AUROC after 16 of 128 lines and 0.93 at the end, against 0.93 for a CNN.
+  Trained on whole scans it does not follow a tip change inside a scan.
+  Trained on spliced scans it does: 32 lines after the change it has the new class right 0.66 of the time, against a ceiling of 0.72.
+  Splices are not real tip changes; that test is still open.
   Trained only on that one surface.
 - No labelled post-dip CuOx frames exist yet.
   No trained O or Cu classifier exists yet (co-tip-net README, open items).
@@ -56,7 +59,7 @@ Effort: S is a day or two on top of existing code, M a week or needs a modest la
 | **Learned models** | | | | | | | |
 | Patch CNN (co-tip-net style) | 16x16 or larger patches from bands, P(O tip) | patches | few hundred labelled patches; fine-tune from CO weights with frozen conv | existing pipeline incl. D4 augmentation and freezing; tiny model | patch extractor targets point defects, not bands (open item in README); CO pretraining may not transfer to a periodic texture | M | co-tip-net train/classify, `extract` |
 | Full-image classifier | small CNN on the whole frame or band crops, classes Cu / O / other | full image | 100s of labelled frames | sees band context and clean Cu together; Rashidi 2018, Alldritt 2022, Krull 2020 judge whole images | data hungry; surface-specific (Gordon 2019 retrains per surface) | L | rusty-tip PR #15 classifier boundary (npy + JSON), not in main |
-| Line-wise causal model | spm-transformer-rs on the rescan lines, decision per line | lines | labelled CuOx scans with per-line labels | can abort the rescan after a fraction of the lines (0.86 AUROC at 16/128 lines on H:Si) | trained on H:Si only; does not follow a change mid-scan (3.11); overkill if a per-line FFT score already works | L | spm-transformer-rs, `src/splice.rs` |
+| Line-wise causal model | spm-transformer-rs on the rescan lines, decision per line | lines | labelled CuOx scans with per-line labels | can abort the rescan after a fraction of the lines (0.86 AUROC at 16/128 lines on H:Si) | trained on H:Si only; follows a change mid-scan only when trained on splices (3.12); overkill if a per-line FFT score already works | L | spm-transformer-rs, `src/splice.rs` |
 | One-class / anomaly model | fit only "good O tip" bands (e.g. autoencoder or Gaussian on features), flag outliers | patches or feature vector | good examples only | good examples are what an operator keeps anyway; no need to label every failure kind | does not say what went wrong; threshold choice is arbitrary without some bad examples | M | [none in collection] |
 | Few-shot / embedding similarity | embed band patches, compare to a handful of reference O-tip and Cu-tip embeddings | patches | 1-10 per class | Kolev 2026 adapts a classifier to an unseen surface from one labelled example; matches the data we will have first | embedding must come from somewhere (pretrained on unrelated images, or self-supervised, He 2021) | M | co-tip-net conv layers as an embedding |
 | Simulated training data | lattice model convolved with Cu-like (blurred, featureless) and O-like (sharp, contrast-inverting) tips, plus noise and artefacts | synthetic images | free | exact labels; covers rare failures | STM contrast with an O tip is electronic, not geometric; the sim-to-real gap is open (Villarrubia 1997 is geometric only); Kolev 2025, Zhao 2026, Kocur 2023, Millan-Solsona 2026, Tobin 2017 as precedents | M-L | none |
@@ -146,7 +149,7 @@ Start with a small model on the hand features, then a patch or averaged-cell CNN
   Check A: Cu tip, O tip, other termination, tip changed (not comparable).
   Check B: single and sharp, double (with offset if visible), blunt, tilted, cluster, unstable during the scan.
   These are tip properties, as RESEARCH.md 4.2 asks for, not surface appearances.
-- Who labels and how: a GUI or log prompt after each run, with frame pair and scores shown, so labels and features come from the same frames.
+- Who labels and how: the fingerprint, see [Labels from the fingerprint](o-tip-pickup.md#labels-from-the-fingerprint), with a GUI or log prompt after each run until the fingerprint is defined.
 - Scan parameters that fix the reference: pixel size, frame size and bias for the rescan, so the lattice peaks are resolved and the reference spectrum and cell stay valid.
   Does the rescan need atomic resolution in the bands, or is a coarser frame enough for Check A?
 - Does an O pickup produce a reproducible Δf or current step?
