@@ -121,11 +121,10 @@ Replicate is the default because the trajectory is eventually going to be driven
 ## Using the planner
 
 ```console
-$ cargo run --bin const-distance -- plan --synthetic combo -a 1.2 -c 0.4 -o out/
+$ cargo run --bin const-distance -- plan --synthetic combo -a 1.2e-9 -c 0.4e-9 -o out/
 ```
 
-Every length on the command line is in **nanometres**; everything written to a file is in **metres**.
-The conversion happens once, at argument parsing.
+Every length, on the command line and in files, is in **metres**.
 
 Useful flags:
 
@@ -249,7 +248,9 @@ A channel that does not respond to the trial is refused and the previous velocit
 An axis that has hit the saturation limit is reported as such, since the controller stops compensating it silently and only an off/on cycle restarts it.
 Every burst lands in the log as a `drift/burst` event, so `rt-log plot <file> drift/burst.drift_m_s` shows the convergence.
 
-Z has to be in the session's stream, so put it in the TCP channel mapping before connecting; the routine fails clearly if it is not there, rather than restarting the stream underneath the session.
+Z has to be in the session's stream.
+The standard set carries it on a stock signal assignment; otherwise add it to the TCP channel mapping before connecting.
+The routine fails clearly if it is not there, rather than restarting the stream underneath the session.
 The stream's rate is the connection's sample rate (`[data_acquisition] sample_rate`).
 With `require_stream` off it falls back to `samples` timed reads per window, which is far noisier.
 

@@ -61,7 +61,7 @@ polarity_mode = "both"
 # Scan speed for stability check in m/s
 # If set, the scan speed will be temporarily changed during stability check
 # and restored afterward. Use a slower speed for more reliable stability detection.
-# Set to null or remove this line to use the current scan speed
+# 5 nm/s if this line is removed
 scan_speed_m_s = 5e-9  # 5 nm/s
 
 [pulse_method]

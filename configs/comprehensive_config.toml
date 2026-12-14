@@ -215,11 +215,10 @@ polarity_mode = "both"
 
 # Scan speed for stability check in m/s
 # If set, temporarily changes scan speed during stability check
-# Set to null or remove to use the current scan speed
+# 5 nm/s if omitted
 scan_speed_m_s = 5e-9  # 5 nm/s
 # scan_speed_m_s = 1e-9   # Alternative: Slower, more careful
 # scan_speed_m_s = 1e-8   # Alternative: Faster sweep
-# scan_speed_m_s = null   # Alternative: Use current scan speed
 
 # =============================================================================
 # SIGNAL-READ STABILITY (frequency-shift noise/drift gates)

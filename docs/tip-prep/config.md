@@ -2,7 +2,7 @@
 
 `tip-prep` and the workbench's Tip prep tool read a TOML file; see `configs/` in the repository for working examples.
 Every field below that shows a value has that value as its default, so a config only needs the fields it wants to change.
-Fields without a default are required.
+Fields marked required have no default; the value shown for them is an example.
 
 ## `[nanonis]` — connection
 
@@ -42,6 +42,7 @@ A request that had to be rounded costs nothing but a warning at startup.
 ```toml
 [controllers]
 presets_file = "./controllers.toml"  # the preset file, relative to the working directory
+operating_points_file = "./operating_points.toml"  # saved operating points: every loop, the bias and the scan
 ```
 
 A preset is one controller's parameters under a name, with the operating point they were tuned at.
@@ -139,7 +140,8 @@ When none reads stable, it depends on why:
 - Only noisy readings mean a bad tip, so the method's hardest pulse fires once and the tip moves on.
   A second round of noisy sites stops the run.
 
-A signal that is not on the TCP stream is polled, one round trip a sample, so its batch is capped at 100 samples whatever the duration asks for.
+With the stream running, the signal has to be on it: a stable read of any other signal is an error.
+Without a stream every sample is polled, one round trip each, so a batch is capped at 100 samples whatever the duration asks for.
 
 `read_timeout_secs` is still accepted so v1-era configs parse, but the read path ignores it: a read is bounded by `read_retry_count`.
 
@@ -156,7 +158,7 @@ bias_range = [0.01, 2.0]         # sweep magnitude range (V), strictly positive
 bias_steps = 1000
 step_period_ms = 200
 polarity_mode = "both"           # "positive", "negative", or "both"
-scan_speed_m_s = 5e-9            # scan speed during the check; omit to keep current
+scan_speed_m_s = 5e-9            # scan speed during the check; 5 nm/s if omitted
 ```
 
 `bias_range` is magnitude-only; `polarity_mode` decides the sign.
@@ -171,7 +173,7 @@ Exactly one of the three variants.
 ```toml
 [pulse_method]
 type = "fixed"
-voltage = 4.0
+voltage = 4.0          # required
 polarity = "positive"  # or "negative"
 ```
 
@@ -180,10 +182,10 @@ polarity = "positive"  # or "negative"
 ```toml
 [pulse_method]
 type = "stepping"
-voltage_bounds = [2.0, 6.0]  # start at 2.0 V, cap at 6.0 V
-voltage_steps = 4            # number of steps across the range
-cycles_before_step = 2
-threshold_value = 0.1        # freq-shift change that counts as progress (Hz)
+voltage_bounds = [2.0, 6.0]  # required; start at 2.0 V, cap at 6.0 V
+voltage_steps = 4            # required; number of steps across the range
+cycles_before_step = 2       # required
+threshold_value = 0.1        # required; freq-shift change that counts as progress (Hz)
 polarity = "positive"
 ```
 
@@ -192,8 +194,8 @@ polarity = "positive"
 ```toml
 [pulse_method]
 type = "linear"
-voltage_bounds = [2.0, 7.0]  # [gentlest, hardest] pulse (V)
-linear_clamp = [-20.0, 0.0]  # [far, near] freq-shift range (Hz)
+voltage_bounds = [2.0, 7.0]  # required; [gentlest, hardest] pulse (V)
+linear_clamp = [-20.0, 0.0]  # required; [far, near] freq-shift range (Hz)
 polarity = "positive"
 ```
 
@@ -208,7 +210,7 @@ All three variants accept optional random polarity switching:
 ```toml
 [pulse_method.random_polarity_switch]
 enabled = true
-switch_every_n_pulses = 5
+switch_every_n_pulses = 5  # required
 ```
 
 ## `[experiment_logging]` and `[console]`
@@ -216,7 +218,7 @@ switch_every_n_pulses = 5
 ```toml
 [experiment_logging]
 enabled = true               # required section
-output_path = "./experiments"  # one timestamped JSONL event log per run
+output_path = "./experiments"  # required; one timestamped JSONL event log per run
 
 [console]
 verbosity = "info"  # required; trace | debug | info | warn | error
@@ -229,11 +231,12 @@ Add one by its Nanonis signal index:
 
 ```toml
 [[tcp_channel_mapping]]
-nanonis_index = 76  # signal index (0-127)
-tcp_channel = 18    # takes the standard signal on this number off the stream
+nanonis_index = 8  # signal index (0-127)
+tcp_channel = 24   # a number the standard set (0 to 23) does not use
 ```
 
 The TCP logger is asked for signals by index and announces which column each lands in, so `tcp_channel` no longer says where a signal goes.
-Pick a number the standard set does not use to add a signal without losing another.
+A number the standard set uses takes that signal off the stream.
 
-Signals without any TCP channel mapping still work; reads for them fall back to polling instead of the high-rate stream.
+A signal without a TCP channel mapping can still be read one value at a time.
+While the stream runs, a read of several samples from it (a stable read, `--samples`) is an error.

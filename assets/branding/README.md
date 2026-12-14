@@ -1,11 +1,11 @@
 # Branding
 
 Pixel-art icon and wordmark for rusty-tip.
-Everything in this folder is generated from the 1× sources in `source/` by `export.py`.
+All images in this folder are generated from the 1× sources in `source/` by `export.py`.
 
 The icon is drawn at 24×24.
 24, 48, 96 and 192 are exact scales.
-32, 64, 128, 256 and 512 use the largest multiple of 24 that fits, centred with a transparent margin (75 % fill at 32 and 64, 94 % from 128 up).
+32, 64, 128, 256 and 512 use the largest multiple of 24 that fits, centred with a transparent margin (75 % fill at 32 and 64, 94 % at 128 and 256, 98 % at 512).
 
 | Path | What |
 |---|---|

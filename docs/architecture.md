@@ -72,8 +72,9 @@ sequenceDiagram
     participant L as Nanonis<br/>(TCP Logger port)
 
     Note over N,L: at connect: start_streaming
-    N->>C: configure + start TCP Logger
+    N->>C: configure TCP Logger
     N->>B: spawn reader
+    N->>C: start TCP Logger
     loop continuously
         L-->>B: sample frames
         B->>B: append to buffer
@@ -89,7 +90,7 @@ sequenceDiagram
 ```
 
 Signal names, Nanonis indices and stream columns are joined in the `SignalRegistry` (`src/signal_registry.rs`): a routine asks for `"freq shift"` and gets a `SignalIndex`, and the controller knows which stream column carries it.
-When nothing is streamed (the mock, or a config without TCP channels), the same calls fall back to polling over the command connection.
+When there is no stream at all (a controller built without `start_streaming`), the same calls fall back to polling over the command connection.
 
 ## Where the log comes from
 

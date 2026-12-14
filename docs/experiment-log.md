@@ -52,7 +52,7 @@ A tool cannot write a custom event it has not declared.
 Each kind is a Rust struct implementing `LogEvent` with its kind name; the tool lists them in a `ToolSchema`, and the JSON Schema of each is generated from the struct and written into the header.
 The two cannot disagree because they come from the same type.
 
-`tests/snapshots/<tool>.schema.json` pins each tool's generated schema.
+`tests/snapshots/tip_prep.schema.json` pins tip prep's generated schema.
 A change to a logged struct fails the snapshot test until the snapshot is regenerated:
 
 ```nu
@@ -61,8 +61,8 @@ UPDATE_SNAPSHOTS=1 cargo test --test experiment_log
 
 That diff, committed with the change, is the format's changelog.
 
-Tip prep declares `tip_prep/cycle` (one per pulse cycle: cycle number, elapsed seconds, the frequency shift measured after the reposition, the pulse voltage as fired with its sign, whether it was sharp), `tip_prep/phase` (`confirming`, `stability_check` with the baseline, `stable` or `unstable` with the final read), and `tip_prep/max_pulse`.
-The routine harness adds `routine/cleanup_failed` and `routine/panicked` to every routine's schema.
+Tip prep declares `tip_prep/cycle` (one per pulse cycle: cycle number, elapsed seconds, the frequency shift measured after the reposition, the pulse voltage as fired with its sign, whether it was sharp), `tip_prep/phase` (`pulsing`, `confirming`, `stability_check` with the baseline, `stable` or `unstable` with the final read), `tip_prep/max_pulse`, `tip_prep/config_reloaded` (a config applied mid-run), and `controller/applied` and `controller/read`.
+The routine harness adds `routine/cleanup_failed`, `routine/panicked`, `routine/stream_dump`, `routine/settings_loaded` and `routine/layout_loaded` to every routine's schema.
 The drift actions declare `drift/burst` (one per measurement burst of a compensation: its role, the velocity in effect, the drift measured and its standard error), which the drift routine includes.
 
 ## Reading a log: `rt-log`
@@ -81,7 +81,8 @@ rt-log plot <file> tip_prep/cycle.freq_shift
 rt-log export <file> --out <dir>        # flat CSV tables
 ```
 
-`export` writes `run.json` (the header plus the outcome), `actions.csv` (every action at every depth: seq, time, depth, name, duration, status, error, params as JSON), one `<label>.csv` per measurement label with the value's scalar fields as columns, and one `<tool>_<kind>.csv` per custom kind with the columns the declared schema lists.
+`export` writes `run.json` (the header without its schema, plus the outcome), `actions.csv` (every action at every depth: seq, time, depth, name, duration, status, error, params as JSON), one `<label>.csv` per measurement label with the value's scalar fields as columns, and one `<tool>_<kind>.csv` per custom kind with the columns the declared schema lists.
+Stream dumps are time series, so each gets its own `stream_dump_<seq>.csv`.
 Those tables load into anything: pandas, Julia, R, or Typst's `csv()` for a lilaq plot in a note.
 
 For a dry run to try it on:

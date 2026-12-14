@@ -1,7 +1,7 @@
 # `rusty-tip`: the command line for scripts and agents
 
 `rusty-tip` drives a session the way the workbench does, but for a program on the other end: every command prints one JSON reply and exits with a code that says how it went.
-An agent can learn the interface from `rusty-tip describe` and plan inside the limits it reports, without reading this page.
+An agent can learn the interface from `rusty-tip describe` and the limits it has to plan inside from `rusty-tip status`, without reading this page.
 
 This first version only reads: signals, the feedback loops, the scan and its frames.
 Commands that act on the instrument come next, each checked against the read-only gate and the limits described below, and each run as a job with its own experiment log; plain reads are not logged.
@@ -42,7 +42,7 @@ A request answered `busy` is dropped, never run late.
 One that has started is waited for, however long past those 10 s it runs, up to 60 s; past that the reply is `failed`, since the controller has likely stopped answering.
 
 With `--samples`, signals on the data stream are read from the same frames: their readings are of one moment, and the read lasts as long as one signal's, 20 s for 20000 samples at the usual 1 kHz.
-A signal off the stream is polled, one after another.
+While the stream runs, a signal that is not on it can only be read without `--samples`.
 `--samples` times the number of signals is at most 20000.
 
 Over the socket the same commands are JSON, one request per line and one reply per line, as many as you like on one connection:
@@ -96,7 +96,7 @@ A signal not on the stream is a `bad_request` naming the ones that are, since po
 ## Replies and exit codes
 
 ```json
-{"ok":true,"result":{"readings":[{"asked":"current","name":"Current (A)","index":0,"value":5.0e-11,"std_dev":1.2e-12,"samples":100}]}}
+{"ok":true,"result":{"readings":[{"asked":"current","name":"Current (A)","index":0,"value":5.0e-11,"unit":"A","std_dev":1.2e-12,"samples":100}]}}
 {"ok":false,"error":{"kind":"bad_request","message":"no signal called warp core; ..."}}
 ```
 
@@ -120,7 +120,7 @@ Every command declares whether it acts.
 A server started read-only, which the workbench is by default, refuses those with `read_only` before anything reaches the controller, so an agent can be handed a connection that watches but cannot move.
 
 `serve --limits limits.toml` loads the bounds acting commands will have to stay inside.
-`describe` and `status` report them, so an agent knows them up front:
+`status` reports them, and so does a `describe` request sent to the server, so an agent knows them up front:
 
 ```toml
 max_bias_v = 2.0          # largest bias magnitude a command may set, V

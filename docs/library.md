@@ -1,7 +1,7 @@
 # Library guide
 
 The library is the product: routines like tip-prep are applications built on it.
-This guide covers the pieces you compose your own automation from — running the shipped routine, writing a routine of your own against the harness, the action system underneath, implementing `SpmController` for other hardware — current as of the 0.5.0 development line.
+This guide covers the pieces you compose your own automation from — running the shipped routine, writing a routine of your own against the harness, the action system underneath, implementing `SpmController` for other hardware — current as of the development line after 0.5.0.
 
 ## Running the tip-prep routine
 
@@ -254,6 +254,7 @@ let output = ReadStableSignal {
     max_slope: 0.5,        // Hz/s
     max_retries: 3,
     sample_rate_hz: 2000.0,
+    duration_ms: None,     // or a batch length in time, overriding num_samples
 }
 .execute(&mut ctx)?;
 ```
@@ -267,7 +268,7 @@ Routines reach the common ones through the subsystem handles rather than constru
 |----------|---------|
 | **Bias** | `ReadBias`, `SetBias`, `SafeSetBias`, `BiasPulse` |
 | **Signals** | `ReadSignal`, `ReadSignals`, `ReadSignalNames`, `ReadStableSignal` |
-| **Z-Controller** | `Withdraw`, `AutoApproach`, `CalibratedApproach`, `SetZSetpoint`, `ZHome`, `SafeTipSet`, `ReadZControllerStatus`, `ReadSafeTipStatus` |
+| **Z-Controller** | `Withdraw`, `AutoApproach`, `CalibratedApproach`, `SetZSetpoint`, `ZHome`, `SafeTipSet`, `ZControllerSet`, `SettleOnSetpoint`, `ReadZControllerStatus`, `ReadSafeTipStatus` |
 | **Position** | `ReadPosition`, `SetPosition` |
 | **Motor** | `MoveMotor`, `MoveMotor3D`, `MoveMotorClosedLoop`, `StopMotor`, `Reposition` |
 | **Scanning** | `ScanControl`, `ReadScanStatus`, `GrabScanFrame` |

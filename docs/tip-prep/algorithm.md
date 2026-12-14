@@ -40,7 +40,7 @@ Each cycle, in order:
 
 The loop ends by cycle limit, time budget, Ctrl+C (all reported as distinct outcomes, not errors), or by passing the checks below.
 
-A config sent while the run is going (the workbench's Reload config) is taken between two cycles, before the budgets are checked for the next, so a lowered limit ends the run without another pulse.
+A config sent while the run is going (the workbench's Apply to run button) is taken between two cycles, before the budgets are checked for the next, so a lowered limit ends the run without another pulse.
 Never inside a confirmation or stability check, and nothing is written to the controller for it: the initial bias and setpoint, the Z preset, the safe-tip threshold and the connection tables stay as the run started and apply from the next run.
 A changed pulse method starts over from its own first voltage.
 The log records each switch as `tip_prep/config_reloaded`.
@@ -94,7 +94,7 @@ sequenceDiagram
 ## Measuring
 
 Every Δf reading in the routine is a *stable read* (`read_stable`).
-A reading is a batch of stream samples, and a batch is trusted only if it passes three gates: noise (standard deviation), slope (regression slope in Hz/s), and not frozen (the values actually change, so the stream is alive).
+A reading is a batch of stream samples, and a batch is trusted only if it passes three gates: noise (standard deviation), slope (regression slope in Hz/s), and not frozen (less than half of the samples are one exact value).
 A failing batch is retried with backoff at the same site.
 A site that never gives a stable batch is abandoned for a fresh one, and when every site fails the routine either rescues the tip once with a maximum pulse or gives up with an error:
 
@@ -115,7 +115,8 @@ stateDiagram-v2
     AllFailed --> Error: noisy, second time
 ```
 
-A frozen reading is always an error: it means the data stream stopped, and no amount of pulsing fixes that.
+A frozen reading is always an error.
+It means the PLL is at its rail or out of lock, most likely with the tip in contact, and a pulse there would short the bias through the tip.
 
 ## Confirmation
 
@@ -133,7 +134,7 @@ With `check_stability` enabled the routine:
 4. Compares against the baseline: within `stable_tip_allowed_change`, the run is **Completed**.
    Beyond it, the apex moved: the routine fires a maximum-voltage pulse, with the tip still engaged from the measurement, to deliberately reshape it, then repositions and starts the loop over.
 
-Scan properties, scan speed, and bias are restored no matter how the sweep ends, and the tip is withdrawn before any error propagates, so a failure mid-sweep never leaves the tip engaged on the surface.
+Scan properties and scan speed are restored and the bias is put back to the sweep's starting value no matter how the sweep ends, and the tip is withdrawn before any error propagates, so a failure mid-sweep never leaves the tip engaged on the surface.
 
 ## Approaching
 
