@@ -1,9 +1,11 @@
+use std::time::Instant;
+
 use serde::{Deserialize, Serialize};
 
 use crate::action::{Action, ActionContext, ActionOutput};
 use crate::event::Event;
 use crate::signal_registry::SignalIndex;
-use crate::spm_controller::Capability;
+use crate::spm_controller::{Capability, SpmController};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadSignal {
@@ -156,7 +158,8 @@ pub struct ReadStableSignal {
     /// slope into Hz/s. Without it the effective drift tolerance would scale
     /// with `num_samples`, so a tip could pass or fail on batch size alone.
     /// Only the fallback: the rate the controller measured on its stream
-    /// wins whenever it has one.
+    /// wins whenever it has one, and a signal off the stream is judged at the
+    /// rate it was polled at, with this as the upper bound.
     #[serde(default = "default_sample_rate_hz")]
     pub sample_rate_hz: f64,
     /// Length of a batch in time, ms, overriding `num_samples`: the samples
@@ -175,7 +178,7 @@ const MIN_BATCH_SAMPLES: usize = 10;
 /// The most samples a batch set in time asks for when the signal is not on
 /// the stream and every sample is a polled round trip: the fixed batch the
 /// read used before it was set in time.
-const MAX_POLLED_SAMPLES: usize = 100;
+pub(crate) const MAX_POLLED_SAMPLES: usize = 100;
 
 fn default_num_samples() -> usize {
     100
@@ -244,9 +247,8 @@ impl Action for ReadStableSignal {
             None => self.num_samples,
         };
         for attempt in 0..=self.max_retries {
-            let samples = ctx
-                .controller
-                .read_signal_samples(self.index, num_samples)?;
+            let (samples, sample_rate_hz) =
+                read_batch(ctx.controller, self.index, num_samples, self.sample_rate_hz)?;
 
             // Treat severely incomplete data as instability — thresholds were
             // tuned for the configured sample count, so computing on too few
@@ -449,6 +451,34 @@ pub(crate) fn is_frozen(data: &[f64]) -> bool {
         .max()
         .unwrap_or(0);
     longest as f64 >= FROZEN_SHARE * data.len() as f64
+}
+
+/// Read a batch of samples with the rate they arrived at, which turns a slope
+/// per sample into one per second.
+///
+/// A streamed signal arrives at the stream's rate. One off the stream is
+/// polled, at whatever a round trip allows, so its rate is timed here: the
+/// stream's would overstate the drift by the ratio of the two.
+/// `configured_hz` stands in for a stream that has not measured its rate, and
+/// caps the timed one, since a mock answers a poll in no time at all.
+pub(crate) fn read_batch(
+    controller: &mut dyn SpmController,
+    index: SignalIndex,
+    num_samples: usize,
+    configured_hz: f64,
+) -> super::Result<(Vec<f64>, f64)> {
+    let streamed = controller.streams_signal(index);
+    let start = Instant::now();
+    let samples = controller.read_signal_samples(index, num_samples)?;
+    let rate_hz = if streamed {
+        controller
+            .stream_rate_hz()
+            .filter(|&hz| hz > 0.0)
+            .unwrap_or(configured_hz)
+    } else {
+        (samples.len() as f64 / start.elapsed().as_secs_f64()).min(configured_hz)
+    };
+    Ok((samples, rate_hz))
 }
 
 /// Compute mean, standard deviation, and linear regression slope from sample data.

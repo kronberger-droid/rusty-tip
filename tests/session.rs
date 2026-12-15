@@ -495,6 +495,26 @@ fn readouts_come_from_the_registry_names() {
     assert_eq!(fs.value, -1.0);
 }
 
+/// Polling costs a round trip a sample, so a batch read of a signal off the
+/// stream is cut short and says so, while a streamed one gets what it asked.
+#[test]
+fn a_batch_read_caps_only_the_signals_it_has_to_poll() {
+    let mut mock = MockController::builder()
+        .freq_shift_index(FREQ_SHIFT)
+        .stream_rate(1000.0)
+        .build();
+    let reg = registry(&mut mock);
+    let mut session = Session::new(None);
+    session
+        .connect_with(Box::new(mock), reg, PresetFiles::default())
+        .unwrap();
+
+    let names = ["freq shift".to_string(), "Current (A)".to_string()];
+    let readings = session.read_named(&names, Some(500)).unwrap();
+    let samples: Vec<usize> = readings.iter().map(|r| r.samples).collect();
+    assert_eq!(samples, vec![500, 100]);
+}
+
 #[test]
 fn the_mock_backend_connects_on_its_own() {
     let mut session = Session::new(None);

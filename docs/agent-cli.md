@@ -42,7 +42,7 @@ A request answered `busy` is dropped, never run late.
 One that has started is waited for, however long past those 10 s it runs, up to 60 s; past that the reply is `failed`, since the controller has likely stopped answering.
 
 With `--samples`, signals on the data stream are read from the same frames: their readings are of one moment, and the read lasts as long as one signal's, 20 s for 20000 samples at the usual 1 kHz.
-While the stream runs, a signal that is not on it can only be read without `--samples`.
+A signal that is not on the stream is polled instead, one round trip a sample and at most 100 of them, so its `samples` can be lower than asked; with one in the request, the signals are read one after another.
 `--samples` times the number of signals is at most 20000.
 
 Over the socket the same commands are JSON, one request per line and one reply per line, as many as you like on one connection:

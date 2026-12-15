@@ -1437,26 +1437,16 @@ impl SpmController for NanonisController {
                 "read_signal_samples: num_samples must be > 0".into(),
             ));
         }
-        let reader = match &self.tcp_reader {
-            Some(r) => r,
-            None => {
-                // Fall back to polling read_signal if no TCP reader
-                log::debug!("No TCP reader available, falling back to polling read_signal");
-                let mut samples = Vec::with_capacity(num_samples);
-                for _ in 0..num_samples {
-                    samples.push(self.read_signal(index, true)?);
-                }
-                return Ok((samples, None));
-            }
-        };
-
         let (announced, positions) = self.stream_layout();
-        let &data_position = positions.get(&index).ok_or_else(|| {
-            SpmError::Protocol(format!(
-                "signal {index} is not on the TCP data stream: it was not asked for, or the \
-                 logger left it out (no Signals Manager slot)"
-            ))
-        })?;
+        let (Some(reader), Some(&data_position)) = (&self.tcp_reader, positions.get(&index)) else {
+            // No stream, or one without this signal: it was not asked for, or
+            // the logger left it out (no Signals Manager slot).
+            log::debug!("Signal {index} is not on the TCP data stream, polling it");
+            let samples = (0..num_samples)
+                .map(|_| self.read_signal(index, true))
+                .collect::<Result<_>>()?;
+            return Ok((samples, None));
+        };
 
         let start = after.unwrap_or_else(Instant::now);
         let (collected, cursor) =
@@ -1691,5 +1681,128 @@ mod tests {
         assert_eq!(divisor_for(2000.0, 5000.0), 1);
         assert_eq!(divisor_for(2000.0, 0.0), 1);
         assert_eq!(divisor_for(0.0, 1000.0), 1);
+    }
+
+    /// Every command the fake answers takes this long, so a polled signal
+    /// arrives at under 200 Hz while the stream claims 1 kHz.
+    const ROUND_TRIP: Duration = Duration::from_millis(5);
+
+    /// A controller on a fake Nanonis whose stream carries signal 0 alone.
+    /// `Signals.ValGet` answers with a ramp of `slope_hz_s` on a wall clock,
+    /// every other command with an empty success.
+    fn controller_streaming_signal_0(slope_hz_s: f32) -> NanonisController {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let commands = TcpListener::bind("127.0.0.1:0").unwrap();
+        let command_port = commands.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut socket, _) = commands.accept().unwrap();
+            let start = Instant::now();
+            let mut header = [0u8; 40];
+            while socket.read_exact(&mut header).is_ok() {
+                let size = u32::from_be_bytes(header[32..36].try_into().unwrap());
+                let mut body = vec![0u8; size as usize];
+                socket.read_exact(&mut body).unwrap();
+                std::thread::sleep(ROUND_TRIP);
+                let mut reply = Vec::new();
+                if header.starts_with(b"Signals.ValGet\0") {
+                    let value = -2.0 + slope_hz_s * start.elapsed().as_secs_f32();
+                    reply.extend(value.to_be_bytes());
+                }
+                reply.extend([0u8; 8]); // no error
+                header[32..36].copy_from_slice(&(reply.len() as u32).to_be_bytes());
+                header[36..40].fill(0);
+                if socket.write_all(&[&header[..], &reply].concat()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let data = TcpListener::bind("127.0.0.1:0").unwrap();
+        let data_port = data.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut socket, _) = data.accept().unwrap();
+            let frame = |counter: u64, state: u16, value: f32| {
+                let mut out = Vec::new();
+                out.extend(1u32.to_be_bytes());
+                out.extend(10f32.to_be_bytes());
+                out.extend(counter.to_be_bytes());
+                out.extend(state.to_be_bytes());
+                out.extend(value.to_be_bytes());
+                out
+            };
+            // The start frame announces signal 0 as the only column.
+            let mut sent = socket.write_all(&frame(0, 2, 0.0));
+            let mut counter = 0;
+            while sent.is_ok() {
+                std::thread::sleep(Duration::from_millis(1));
+                sent = socket.write_all(&frame(counter, 4, 1e-10));
+                counter += 1;
+            }
+        });
+
+        let client = NanonisClient::new("127.0.0.1", command_port).unwrap();
+        let setup = NanonisSetupConfig::default();
+        let mut controller = NanonisController::new(client, setup);
+        controller.stream_signals = vec![SignalIndex(0)];
+        controller.stream_rate_hz = Some(1000.0);
+        controller.tcp_reader = Some(BufferedTCPReader::new("127.0.0.1", data_port, 1000).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !controller.streams_signal(SignalIndex(0)) {
+            assert!(Instant::now() < deadline, "the stream never announced");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        controller
+    }
+
+    /// A running stream does not take away the signals it leaves out: they
+    /// are polled, alone or asked for together with a streamed one.
+    #[test]
+    fn a_signal_off_the_running_stream_is_polled() {
+        let mut controller = controller_streaming_signal_0(0.0);
+        let (streamed, polled) = (SignalIndex(0), SignalIndex(30));
+
+        let samples = controller.read_signal_samples(polled, 5).unwrap();
+        assert_eq!(samples, vec![-2.0; 5]);
+
+        let columns = controller
+            .read_signals_samples(&[streamed, polled], 5)
+            .unwrap();
+        assert_eq!(columns[0], vec![f64::from(1e-10_f32); 5]);
+        assert_eq!(columns[1], vec![-2.0; 5]);
+    }
+
+    /// A polled batch is judged at the rate it was polled at. This ramp is
+    /// inside the drift gate, but at the stream's 1 kHz the same slope per
+    /// sample reads at least five times steeper and is refused.
+    #[test]
+    fn a_polled_stable_read_takes_its_drift_from_the_polling_rate() {
+        use crate::action::signals::{ReadStableSignal, StableRead};
+        use crate::action::{Action, ActionContext, ActionOutput};
+        use crate::event::EventBus;
+        use crate::shutdown::ShutdownFlag;
+
+        let mut controller = controller_streaming_signal_0(0.2);
+        let mut ctx = ActionContext {
+            controller: &mut controller,
+            events: &EventBus::new(),
+            shutdown: &ShutdownFlag::new(),
+            depth: 0,
+        };
+        let output = ReadStableSignal {
+            index: SignalIndex(30),
+            num_samples: 40,
+            max_retries: 0,
+            ..Default::default()
+        }
+        .execute(&mut ctx)
+        .unwrap();
+        let ActionOutput::Data(json) = output else {
+            panic!("a stable read returns data")
+        };
+        let read: StableRead = serde_json::from_value(json).unwrap();
+        assert!(read.stable, "{read:?}");
+        assert!((read.drift_hz_s - 0.2).abs() < 0.1, "{read:?}");
     }
 }
