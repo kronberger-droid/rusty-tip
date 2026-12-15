@@ -2,6 +2,7 @@
 target/
 experiments/
 */.obsidian/workspace.json
+*/.obsidian/appearance.json
 *.png
 !assets/branding/**/*.png
 .claude
