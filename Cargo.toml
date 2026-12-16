@@ -47,6 +47,10 @@ name = "tip-prep"
 path = "bin/tip-prep/main.rs"
 
 [[bin]]
+name = "o-tip"
+path = "bin/o-tip/main.rs"
+
+[[bin]]
 name = "cuox-finder"
 path = "bin/cuox-finder/main.rs"
 required-features = ["cuox"]

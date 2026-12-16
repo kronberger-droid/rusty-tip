@@ -1,0 +1,7 @@
+# Limits for configs/o_tip.toml. A field left out sets no limit, except that
+# the bias then stays at 0.1 V or more on a current loop, and that without
+# max_dip_m there is no dip at all.
+
+# How far the tip may go past the height the loop held, in m. Has to allow
+# pickup.max_depth_m.
+max_dip_m = 8e-10

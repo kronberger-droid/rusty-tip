@@ -1,5 +1,7 @@
 //! Finding the bands of CuOx rows in a topography, whichever way.
 
+use std::sync::Arc;
+
 use super::cuox_rows::CuoxRowDetector;
 use super::{Analyzer, AnalyzerInput};
 use crate::spm_error::SpmError;
@@ -13,10 +15,16 @@ pub struct Band {
 }
 
 /// Finds bands in a topography.
-pub trait RowFinder: Send {
+pub trait RowFinder: Send + Sync {
     /// `rows` are the lines of the image, top first, and a pixel is
     /// `m_per_px` wide.
     fn find(&self, rows: &[Vec<f32>], m_per_px: f64) -> Result<Vec<Band>, SpmError>;
+}
+
+impl<F: RowFinder + ?Sized> RowFinder for Arc<F> {
+    fn find(&self, rows: &[Vec<f32>], m_per_px: f64) -> Result<Vec<Band>, SpmError> {
+        (**self).find(rows, m_per_px)
+    }
 }
 
 impl RowFinder for CuoxRowDetector {

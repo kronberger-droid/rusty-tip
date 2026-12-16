@@ -63,6 +63,7 @@ That diff, committed with the change, is the format's changelog.
 
 Tip prep declares `tip_prep/cycle` (one per pulse cycle: cycle number, elapsed seconds, the frequency shift measured after the reposition, the pulse voltage as fired with its sign, whether it was sharp), `tip_prep/phase` (`pulsing`, `confirming`, `stability_check` with the baseline, `stable` or `unstable` with the final read), `tip_prep/max_pulse`, `tip_prep/contact` (one per site where the tip was in contact: the frequency shift, the PLL's limit, whether it was frozen, how many in a row), `tip_prep/config_reloaded` (a config applied mid-run), and `controller/applied` and `controller/read`.
 The pickup declares `pickup/state` (every state it entered), `pickup/dip` (place, depth, the frequency shift before and after, the stream during it), `pickup/scan` (mean frequency shift) and `pickup/end`.
+The `o-tip` job has the events of both, `o_tip/round` (its number and how the pickup ended) and `routine/finished` (one per routine, with outcome, detail and duration); `run_finished` is for the whole job.
 The routine harness adds `routine/cleanup_failed`, `routine/panicked`, `routine/stream_dump`, `routine/settings_loaded` and `routine/layout_loaded` to every routine's schema.
 The drift actions declare `drift/burst` (one per measurement burst of a compensation: its role, the velocity in effect, the drift measured and its standard error), which the drift routine includes.
 

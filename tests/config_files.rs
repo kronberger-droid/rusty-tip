@@ -104,3 +104,26 @@ fn shipped_presets_parse_and_validate() {
     );
     assert!(presets[1].depends_on_operating_point());
 }
+
+/// The config of the `o-tip` job names a limits file, which has to let its
+/// deepest dip through: the job does not start otherwise.
+#[test]
+fn the_o_tip_config_and_its_limits_fit_together() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let config = rusty_tip::o_tip::OTipConfig::load(&root.join("configs/o_tip.toml")).unwrap();
+    // It says what the defaults are, so that the two cannot drift apart.
+    assert_eq!(config.pickup, Default::default());
+    let file = config.app.safety.limits_file.expect("a limits file");
+    let limits = rusty_tip::limits::Limits::load(&root.join(file)).unwrap();
+    assert!(limits.max_dip_m.unwrap() >= config.pickup.max_depth_m);
+}
+
+#[test]
+fn a_misspelt_pickup_field_is_an_error() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let good = std::fs::read_to_string(root.join("configs/o_tip.toml")).unwrap();
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("misspelt_o_tip.toml");
+    std::fs::write(&path, good.replace("max_depth_m", "max_dept_m")).unwrap();
+    let err = rusty_tip::o_tip::OTipConfig::load(&path).unwrap_err();
+    assert!(err.to_string().contains("max_dept_m"), "{err}");
+}

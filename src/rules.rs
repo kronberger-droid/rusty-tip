@@ -163,20 +163,30 @@ impl Rule for DipLimit {
             }
             _ => return Ok(()),
         };
-        let Some(max_m) = self.max_m else {
-            return Err("no max_dip_m is set, so nothing goes nearer than the loop".into());
-        };
+        if self.max_m.is_none() {
+            return Err(NO_MAX_DIP.into());
+        }
         match depth_m {
-            // An f32 off the wire is good to about 1e-7 of the limit.
-            Some(depth) if depth <= max_m * (1.0 + 1e-6) => Ok(()),
-            Some(depth) => Err(format!(
-                "{:.0} pm past the height the loop held, and the limit is {:.0} pm",
-                depth * 1e12,
-                max_m * 1e12
-            )),
+            Some(depth) => dip_within(depth, self.max_m),
             None => Err("the height the loop last held is unknown".into()),
         }
     }
+}
+
+const NO_MAX_DIP: &str = "no max_dip_m is set, so nothing goes nearer than the loop";
+
+/// Whether the tip may go `depth_m` past the height the loop held.
+pub(crate) fn dip_within(depth_m: f64, max_dip_m: Option<f64>) -> std::result::Result<(), String> {
+    let max_m = max_dip_m.ok_or(NO_MAX_DIP)?;
+    // An f32 off the wire is good to about 1e-7 of the limit.
+    if depth_m <= max_m * (1.0 + 1e-6) {
+        return Ok(());
+    }
+    Err(format!(
+        "{:.0} pm past the height the loop held, and the limit is {:.0} pm",
+        depth_m * 1e12,
+        max_m * 1e12
+    ))
 }
 
 /// Coarse steps only with the tip withdrawn, except straight back.

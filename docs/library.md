@@ -261,6 +261,10 @@ impl Job for TipPrepJob {
 }
 ```
 
+A job that runs several routines calls `run_part` for each instead, which writes `routine/finished` and leaves `run_finished` to the session.
+What is known about the tip carries over from one to the next, so a routine that requires a sharp tip can follow tip prep.
+`o_tip::OTipJob` (`src/o_tip/mod.rs`) is the example.
+
 A job error or panic is reported and the session stays connected; a connection error marks it poisoned until `reconnect()`.
 `Session` is synchronous, so a test drives it against the mock; `session::spawn` puts one on its own thread behind `SessionCmd`/`SessionUpdate` channels, polling a few live readouts (bias, Z, current, frequency shift) while idle.
 That is how a GUI uses it: exactly one thread touches the controller.
