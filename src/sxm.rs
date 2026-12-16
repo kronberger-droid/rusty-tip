@@ -79,21 +79,15 @@ fn parse(bytes: &[u8]) -> io::Result<SxmFile> {
     let data = find(end, DATA).ok_or_else(|| invalid("no data after the header"))? + DATA.len();
     let settings = settings(&String::from_utf8_lossy(&bytes[..end]));
 
-    let text = |key: &str| {
-        settings
-            .get(key)
-            .map(String::as_str)
-            .ok_or_else(|| invalid(&format!("no {key}")))
-    };
-    let [kind, order] = values::<String, _>("SCANIT_TYPE", text("SCANIT_TYPE")?)?;
-    if (kind.as_str(), order.as_str()) != ("FLOAT", "MSBFIRST") {
-        return Err(invalid(&format!("pixels are {kind} {order}")));
+    let pixels = text(&settings, "SCANIT_TYPE")?;
+    if !pixels.split_whitespace().eq(["FLOAT", "MSBFIRST"]) {
+        return Err(invalid(&format!("pixels are {pixels}")));
     }
-    let [width, lines] = values::<usize, _>("SCAN_PIXELS", text("SCAN_PIXELS")?)?;
-    let [width_m, height_m] = values::<f32, _>("SCAN_RANGE", text("SCAN_RANGE")?)?;
-    let [x, y] = values::<f64, _>("SCAN_OFFSET", text("SCAN_OFFSET")?)?;
-    let [angle_deg] = values::<f32, _>("SCAN_ANGLE", text("SCAN_ANGLE")?)?;
-    let up = text("SCAN_DIR")? == "up";
+    let [width, lines]: [usize; 2] = numbers(&settings, "SCAN_PIXELS")?;
+    let [width_m, height_m] = numbers(&settings, "SCAN_RANGE")?;
+    let [x, y] = numbers(&settings, "SCAN_OFFSET")?;
+    let [angle_deg] = numbers(&settings, "SCAN_ANGLE")?;
+    let up = text(&settings, "SCAN_DIR")? == "up";
 
     let image_bytes = width
         .checked_mul(lines)
@@ -124,8 +118,8 @@ fn parse(bytes: &[u8]) -> io::Result<SxmFile> {
 
     let mut channels = Vec::new();
     // Below a line that names the columns: number, name, unit, direction.
-    for row in text("DATA_INFO")?.lines().skip(1) {
-        let columns: Vec<&str> = row.trim().split('\t').map(str::trim).collect();
+    for row in text(&settings, "DATA_INFO")?.lines().skip(1) {
+        let columns: Vec<&str> = row.split('\t').map(str::trim).collect();
         let [_, name, unit, direction, ..] = columns[..] else {
             return Err(invalid("a channel without name, unit and direction"));
         };
@@ -171,8 +165,19 @@ fn settings(header: &str) -> HashMap<String, String> {
     settings
 }
 
-/// The numbers or words of a value, as many as there have to be.
-fn values<T: FromStr, const N: usize>(key: &str, text: &str) -> io::Result<[T; N]> {
+fn text<'a>(settings: &'a HashMap<String, String>, key: &str) -> io::Result<&'a str> {
+    settings
+        .get(key)
+        .map(String::as_str)
+        .ok_or_else(|| invalid(&format!("no {key}")))
+}
+
+/// The numbers of a value, as many as there have to be.
+fn numbers<T: FromStr, const N: usize>(
+    settings: &HashMap<String, String>,
+    key: &str,
+) -> io::Result<[T; N]> {
+    let text = text(settings, key)?;
     text.split_whitespace()
         .map(|v| v.parse().ok())
         .collect::<Option<Vec<T>>>()
