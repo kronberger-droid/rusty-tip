@@ -21,6 +21,7 @@ use crate::action::drift::CompensateDrift;
 pub use crate::action::drift::SettleMode;
 use crate::event::Event;
 use crate::experiment_log::{LogEvent, ToolSchema};
+use crate::machine_state::Requirement;
 use crate::routine::{ExitPolicy, Outcome, Routine, Rt, RunSetup};
 use crate::signal_registry::SignalIndex;
 use crate::spm_controller::{DriftComp, SpmController};
@@ -235,6 +236,14 @@ impl DriftRoutine {
 impl Routine for DriftRoutine {
     fn name(&self) -> &str {
         "drift"
+    }
+
+    /// The drift is read off the Z the loop holds the tip at.
+    fn requires(&self) -> Vec<Requirement> {
+        match self.params.op {
+            DriftOp::Measure | DriftOp::Compensate => vec![Requirement::FeedbackOn],
+            _ => Vec::new(),
+        }
     }
 
     fn run_setup(&self) -> RunSetup {

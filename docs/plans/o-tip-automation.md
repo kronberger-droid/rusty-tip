@@ -51,6 +51,8 @@ The rules bound what is sent; they cannot promise that the tip survives.
 
 **Preconditions.**
 A routine lists what it needs, and that is checked before it starts.
+Tip preparation needs the PLL on, not its shift off the limit: getting out of contact is part of what it does.
+A tip it finishes with is known to be sharp, until something is done to it or the job ends.
 When only a sharp tip is missing, the job joining the routines runs tip preparation; anything else ends the run.
 
 **Two routines.**

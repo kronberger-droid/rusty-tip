@@ -31,8 +31,8 @@ use crate::config::{ContactSignal, SafetyConfig};
 use crate::controllers::{ControllerId, ControllerParams, ControllerReading};
 use crate::limits::Limits;
 use crate::machine_state::{
-    Command, Contact, Engagement, MachineState, RuleSet, TipCondition, TowardSurface, railed,
-    require_pll_loops,
+    Command, Contact, Engagement, MachineState, Requirement, RuleSet, TipCondition, TowardSurface,
+    railed, require_pll_loops,
 };
 use crate::rules;
 use crate::signal_registry::SignalIndex;
@@ -155,6 +155,7 @@ impl ContactCheck for NoSignal {
 pub struct GuardedController {
     inner: Box<dyn SpmController>,
     state: MachineState,
+    freq_shift: Option<SignalIndex>,
     contact_check: Option<Box<dyn ContactCheck>>,
     limits: Limits,
     toward: TowardSurface,
@@ -174,6 +175,7 @@ impl GuardedController {
                 contact: Contact::NotChecked,
                 ..MachineState::default()
             },
+            freq_shift: None,
             contact_check: None,
             rules: rules::standard(&limits, toward),
             limits,
@@ -208,6 +210,7 @@ impl GuardedController {
         };
         self.set_limits(limits, safety.z_toward_surface);
         self.set_contact_check(check);
+        self.set_freq_shift(freq_shift);
         Ok(())
     }
 
@@ -215,6 +218,12 @@ impl GuardedController {
     pub fn set_contact_check(&mut self, check: Option<Box<dyn ContactCheck>>) {
         self.contact_check = check;
         self.state.contact = self.no_contact_reading();
+    }
+
+    /// The signal the state of the PLL is read from; `None` for a machine
+    /// without one.
+    pub fn set_freq_shift(&mut self, signal: Option<SignalIndex>) {
+        self.freq_shift = signal;
     }
 
     /// What the rules hold commands to, and which way Z counts.
@@ -243,8 +252,25 @@ impl GuardedController {
 
     /// Read back what the controller can report. See
     /// [`MachineState::refresh`].
-    pub fn refresh(&mut self, freq_shift: Option<SignalIndex>) -> Result<()> {
-        self.state.refresh(&mut *self.inner, freq_shift)
+    pub fn refresh(&mut self) -> Result<()> {
+        self.state.refresh(&mut *self.inner, self.freq_shift)
+    }
+
+    /// Those of `requirements` that do not hold on the machine as it is now,
+    /// or are not known to.
+    pub fn unmet(&mut self, requirements: &[Requirement]) -> Result<Vec<Requirement>> {
+        if requirements.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Reading the shift waits for a fresh sample.
+        let shift = self
+            .freq_shift
+            .filter(|_| requirements.contains(&Requirement::PllOk));
+        self.state.refresh(&mut *self.inner, shift)?;
+        if requirements.contains(&Requirement::NoContact) {
+            self.check_contact()?;
+        }
+        Ok(self.state.unmet(requirements))
     }
 
     /// Say what is known about the apex. It holds until something is done

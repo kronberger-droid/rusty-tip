@@ -27,6 +27,9 @@ pub enum SpmError {
     /// A rule refused the command; nothing was sent
     #[error("{0}")]
     Refused(#[from] crate::machine_state::Refusal),
+    /// A routine was missing something it needs, and did not start
+    #[error("{0}")]
+    NotReady(#[from] crate::machine_state::NotReady),
     /// Clean shutdown requested by user (e.g. Ctrl+C)
     #[error("Shutdown requested by user")]
     ShutdownRequested,

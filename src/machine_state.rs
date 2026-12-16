@@ -119,9 +119,9 @@ pub(crate) fn require_pll_loops(controller: &mut dyn SpmController) -> Result<()
 /// The phase-locked loop.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PllState {
-    pub freq_shift_hz: f64,
+    pub freq_shift_hz: Option<f64>,
     /// Largest shift the PLL can follow, to either side.
-    pub limit_hz: f64,
+    pub limit_hz: Option<f64>,
     /// Whether the amplitude and the phase loop are both on.
     pub loops_on: bool,
 }
@@ -133,13 +133,14 @@ pub(crate) fn railed(freq_shift_hz: f64, limit_hz: f64) -> bool {
 
 impl PllState {
     /// The shift sits at the end of the range: the PLL has lost the
-    /// resonance, most likely since the tip touches the surface.
-    pub fn railed(&self) -> bool {
-        railed(self.freq_shift_hz, self.limit_hz)
+    /// resonance, most likely since the tip touches the surface. `None`
+    /// without a shift or a limit to compare it to.
+    pub fn railed(&self) -> Option<bool> {
+        Some(railed(self.freq_shift_hz?, self.limit_hz?))
     }
 
     pub fn ok(&self) -> bool {
-        self.loops_on && !self.railed()
+        self.loops_on && self.railed() == Some(false)
     }
 }
 
@@ -184,10 +185,7 @@ impl MachineState {
         self.read_back(controller, Facts::ALL)?;
         let rest = (|| {
             let scan_running = known(controller.scan_status())?;
-            let pll = match freq_shift {
-                Some(signal) => known(read_pll(controller, signal))?,
-                None => None,
-            };
+            let pll = known(read_pll(controller, freq_shift))?;
             Ok((scan_running, pll))
         })();
         match rest {
@@ -315,19 +313,22 @@ fn feedback_of(status: ZControllerStatus) -> Option<Feedback> {
 
 fn read_pll(
     controller: &mut dyn SpmController,
-    freq_shift: SignalIndex,
+    freq_shift: Option<SignalIndex>,
 ) -> Result<PllState, SpmError> {
-    let limit_hz = controller.pll_limit_hz()?;
-    let freq_shift_hz = controller.read_signal(freq_shift, true)?;
     let mut loops_on = true;
     for id in PLL_LOOPS {
         loops_on &= controller.controller_enabled(id)?;
     }
-    Ok(PllState {
-        freq_shift_hz,
-        limit_hz,
+    let mut pll = PllState {
+        freq_shift_hz: None,
+        limit_hz: None,
         loops_on,
-    })
+    };
+    if let Some(signal) = freq_shift {
+        pll.freq_shift_hz = known(controller.read_signal(signal, true))?;
+        pll.limit_hz = known(controller.pll_limit_hz())?;
+    }
+    Ok(pll)
 }
 
 /// Something a routine needs before it starts.
@@ -338,6 +339,9 @@ pub enum Requirement {
     Engaged,
     Withdrawn,
     NoContact,
+    /// Both of the PLL's loops on, wherever the frequency shift sits.
+    PllOn,
+    /// [`PllOn`](Self::PllOn), and the shift off the limit.
     PllOk,
     ScanIdle,
     TipSharp,
@@ -352,12 +356,51 @@ impl Requirement {
             Self::Withdrawn => state.engagement == Some(Engagement::Withdrawn),
             // Without a check the operator answers for this.
             Self::NoContact => matches!(state.contact, Contact::Clear | Contact::NotChecked),
+            Self::PllOn => state.pll.is_some_and(|pll| pll.loops_on),
             Self::PllOk => state.pll.is_some_and(|pll| pll.ok()),
             Self::ScanIdle => state.scan_running == Some(false),
             Self::TipSharp => state.tip == Some(TipCondition::Sharp),
         }
     }
 }
+
+impl fmt::Display for Requirement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::FeedbackOn => "the Z loop on",
+            Self::Engaged => "the tip engaged",
+            Self::Withdrawn => "the tip withdrawn",
+            Self::NoContact => "a tip that is not in contact",
+            Self::PllOn => "both loops of the PLL on",
+            Self::PllOk => "the PLL on, with its frequency shift off the limit",
+            Self::ScanIdle => "no scan running",
+            Self::TipSharp => "a tip known to be sharp",
+        })
+    }
+}
+
+/// A routine that did not start, and what it was missing. Nothing on the
+/// instrument was touched.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotReady {
+    pub routine: String,
+    /// What did not hold, or was not known to.
+    pub missing: Vec<Requirement>,
+}
+
+impl fmt::Display for NotReady {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let missing: Vec<String> = self.missing.iter().map(ToString::to_string).collect();
+        write!(
+            f,
+            "{} did not start, it needs {}",
+            self.routine,
+            missing.join("; ")
+        )
+    }
+}
+
+impl std::error::Error for NotReady {}
 
 /// An operation that could cost the tip, described before it is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -534,6 +577,7 @@ mod tests {
             Requirement::Engaged,
             Requirement::Withdrawn,
             Requirement::NoContact,
+            Requirement::PllOn,
             Requirement::PllOk,
             Requirement::ScanIdle,
             Requirement::TipSharp,
@@ -615,13 +659,13 @@ mod tests {
     #[test]
     fn a_shift_at_the_limit_is_railed_even_when_it_jitters() {
         let pll = |freq_shift_hz| PllState {
-            freq_shift_hz,
-            limit_hz: 76.29,
+            freq_shift_hz: Some(freq_shift_hz),
+            limit_hz: Some(76.29),
             loops_on: true,
         };
-        assert!(pll(-76.29).railed());
-        assert!(pll(75.9).railed());
-        assert!(pll(f64::NAN).railed());
+        assert_eq!(pll(-76.29).railed(), Some(true));
+        assert_eq!(pll(75.9).railed(), Some(true));
+        assert_eq!(pll(f64::NAN).railed(), Some(true));
         assert!(pll(-1.2).ok());
     }
 

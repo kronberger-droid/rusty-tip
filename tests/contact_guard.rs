@@ -11,10 +11,11 @@ use rusty_tip::controller_types::BiasSweepPolarity;
 use rusty_tip::controllers::ControllerId;
 use rusty_tip::event::{EventAccumulator, EventBus};
 use rusty_tip::guarded::GuardedController;
+use rusty_tip::machine_state::TipCondition;
 use rusty_tip::mock_controller::{
     FaultKind, FreqShiftModel, MockController, MockControllerBuilder, MockObservations, models,
 };
-use rusty_tip::routine::{Outcome, run_routine};
+use rusty_tip::routine::{Outcome, Routine, Rt, run_routine};
 use rusty_tip::shutdown::ShutdownFlag;
 use rusty_tip::spm_controller::SpmController;
 use rusty_tip::spm_error::SpmError;
@@ -130,6 +131,8 @@ fn one_contact_moves_the_tip_on_without_a_pulse() {
     assert_eq!(run.result.as_ref().unwrap(), &Outcome::Completed);
     assert!(run.obs.pulses.is_empty(), "{:?}", run.obs.pulses);
     assert_eq!(run.contacts.len(), 1);
+    // For whichever routine comes next.
+    assert_eq!(run.controller.state().tip, Some(TipCondition::Sharp));
 }
 
 /// A shift at the limit that jitters a little passes the noise and drift
@@ -257,22 +260,27 @@ fn no_reading_anywhere_ends_the_run_with_the_pll_left_on() {
     }
 }
 
-/// Somebody switched it off; that is not for a routine to undo.
+/// Somebody switched it off; that is not for a routine to undo. With it off
+/// at the start the run does not begin, and one switched off later is found
+/// when the shift does not come back, which takes going around the start.
 #[test]
 fn a_pll_that_is_switched_off_is_left_off() {
     let amplitude = ControllerId::PllAmplitude { modulator: 1 };
     let cfg = config();
-    let mut controller = mock(|_| -100.0).build();
+    let mock = mock(|_| -100.0).build();
+    let obs = mock.observations();
+    let mut controller = GuardedController::new(Box::new(mock));
     controller.set_controller_enabled(amplitude, false).unwrap();
-    let mut controller = GuardedController::new(Box::new(controller));
-    let err = run_routine(
-        &mut controller,
-        &EventBus::new(),
-        &ShutdownFlag::new(),
-        &mut TipPrep::new(&cfg, FREQ_SHIFT, CURRENT),
-    )
-    .unwrap_err();
+    let (events, stop) = (EventBus::new(), ShutdownFlag::new());
+    let mut routine = TipPrep::new(&cfg, FREQ_SHIFT, CURRENT);
 
+    let err = run_routine(&mut controller, &events, &stop, &mut routine).unwrap_err();
+    assert!(matches!(err, SpmError::NotReady(_)), "{err}");
+    assert_eq!(obs.lock().approach_count, 0);
+
+    let err = routine
+        .run(&mut Rt::new(&mut controller, &events, &stop))
+        .unwrap_err();
     assert!(err.to_string().contains("switched off"), "{err}");
     assert!(!controller.read_controller(amplitude).unwrap().enabled);
 }

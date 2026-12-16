@@ -8,7 +8,7 @@ use crate::controller_types::BiasSweepPolarity;
 use crate::controllers::{ApplyPreset, ControllerId, PresetStore, TomlPresetStore};
 use crate::event::{Event, EventBus};
 use crate::guarded::{GuardedController, shift_in_contact};
-use crate::machine_state::{Command, PLL_LOOPS, require_pll_loops};
+use crate::machine_state::{Command, PLL_LOOPS, Requirement, TipCondition, require_pll_loops};
 use crate::routine::{
     Cycles, ExitPolicy, LandingGate, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
     StableReadSpec, ZHome, run_routine,
@@ -878,6 +878,13 @@ impl Routine for TipPrep<'_> {
         "tip_prep"
     }
 
+    /// The frequency shift is what every decision goes by. One at the limit
+    /// is no reason not to start: the run centres it after landing, and backs
+    /// off from contact.
+    fn requires(&self) -> Vec<Requirement> {
+        vec![Requirement::PllOn]
+    }
+
     fn run_setup(&self) -> RunSetup {
         RunSetup {
             // Spelled out rather than defaulted, since backing off from
@@ -960,7 +967,7 @@ impl Routine for TipPrep<'_> {
         if initial_sharp {
             log::info!("Tip already sharp after approach - running stability check");
             match self.handle_stability(rt)? {
-                None => return Ok(Outcome::Completed),
+                None => return Ok(completed(rt)),
                 Some(reading) => site = reading,
             }
         }
@@ -1030,7 +1037,7 @@ impl Routine for TipPrep<'_> {
                     freq_shift
                 );
                 match self.handle_stability(rt)? {
-                    None => return Ok(Outcome::Completed),
+                    None => return Ok(completed(rt)),
                     // The check moved the tip, and the next pulse fires
                     // where it left it.
                     Some(reading) => site = reading,
@@ -1102,6 +1109,13 @@ fn gates(config: &AppConfig, current: SignalIndex) -> ((f64, f64), StableReadSpe
 // ============================================================================
 // Sweep planning
 // ============================================================================
+
+/// The tip is sharp and stable, and stays known as that until something is
+/// done to it.
+fn completed(rt: &mut Rt) -> Outcome {
+    rt.controller().set_tip(TipCondition::Sharp);
+    Outcome::Completed
+}
 
 fn build_sweep_plans(tip_prep: &TipPrepConfig) -> Vec<SweepPlan> {
     let sc = &tip_prep.stability;

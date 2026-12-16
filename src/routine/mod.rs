@@ -81,6 +81,7 @@ use std::time::{Duration, Instant};
 
 use crate::event::{Event, EventBus, EventEmitter};
 use crate::guarded::GuardedController;
+use crate::machine_state::{NotReady, Requirement};
 use crate::shutdown::ShutdownFlag;
 use crate::spm_controller::{SpmController, ZHomeMode};
 use crate::spm_error::SpmError;
@@ -224,6 +225,13 @@ pub trait Routine {
     /// converts it to `Ok(Outcome::StoppedByUser)`.
     fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError>;
 
+    /// What has to hold before `run`, and is checked before anything is
+    /// touched. A routine that is missing something does not start, and the
+    /// run ends with [`SpmError::NotReady`]. The default needs nothing.
+    fn requires(&self) -> Vec<Requirement> {
+        Vec::new()
+    }
+
     /// What the harness sets on the controller before `run`, and restores
     /// afterwards. The default sets a relative 50 nm Z home and leaves
     /// safe-tip alone; [`RunSetup::NONE`] touches nothing.
@@ -240,7 +248,8 @@ pub trait Routine {
 
 /// Run a routine, owning the run around it.
 ///
-/// Calls `prepare()`, then applies the routine's [`RunSetup`]. Afterwards,
+/// Calls `prepare()`, checks what the routine [requires](Routine::requires)
+/// and applies its [`RunSetup`]. Afterwards,
 /// regardless of how the routine ended, leaves the tip as the routine's
 /// [`ExitPolicy`] says (best effort, logged on failure), dumps the stream
 /// buffer into the log, restores safe-tip and calls `teardown()`, so an
@@ -269,6 +278,20 @@ pub fn run_routine(
 ) -> Result<Outcome, SpmError> {
     let started = Instant::now();
     controller.prepare()?;
+    let never_started = |e: SpmError| {
+        events.emit(Event::run_finished(
+            "error",
+            Some(e.to_string()),
+            started.elapsed(),
+        ));
+        Err(e)
+    };
+
+    if let Err(e) = check_ready(controller, routine) {
+        log::error!("{e}");
+        controller.teardown();
+        return never_started(e);
+    }
 
     let enforced_before = controller.enforce(true);
     let setup = routine.run_setup();
@@ -280,12 +303,7 @@ pub fn run_routine(
         restore_safe_tip(&mut rt, safe_tip_before.take());
         controller.enforce(enforced_before);
         controller.teardown();
-        events.emit(Event::run_finished(
-            "error",
-            Some(e.to_string()),
-            started.elapsed(),
-        ));
-        return Err(e);
+        return never_started(e);
     }
 
     // AssertUnwindSafe is honest here: nothing observes `rt` or `routine`
@@ -369,6 +387,15 @@ pub fn run_routine(
     events.emit(Event::run_finished(outcome, detail, started.elapsed()));
     // Hardware is restored; a panic goes back to the caller untouched.
     caught.unwrap_or_else(|payload| panic::resume_unwind(payload))
+}
+
+fn check_ready(controller: &mut GuardedController, routine: &dyn Routine) -> Result<(), SpmError> {
+    let missing = controller.unmet(&routine.requires())?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let routine = routine.name().to_string();
+    Err(NotReady { routine, missing }.into())
 }
 
 /// Safe-tip as it stood before a run touched it.
