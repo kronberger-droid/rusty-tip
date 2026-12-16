@@ -9,6 +9,47 @@ A Cu tip shows them as dark bands, nearly flat or with lines along the rows; an 
 The two overlap, since a sharp Cu tip resolves the rows as well.
 It does **not** tell the two tips apart; it only says where the bands are.
 
+## A scan file: a mask of the rows
+
+```bash
+cuox-finder -i scan.sxm -o overlay.png -m mask.png
+```
+
+For an `.sxm` file `CuoxMaskFinder` marks every pixel of the topography as on a row, not on a row, or unknown (not scanned).
+It finds several rows of different width and rows that end inside the frame, and gives an empty mask when there are none.
+
+| Flag | Meaning |
+|---|---|
+| `-o, --overlay` | the levelled frame, and beside it the same with the rows in red |
+| `-m, --mask` | the mask: white on a row, black off it, gray unknown |
+
+The JSON on stdout lists each row with centre, width, length, depth and contrast, and the size, position and angle of the frame.
+
+1. **Level.** A plane through the largest terrace, starting from the typical local slope so that a step does not tilt it.
+   Everything below runs twice, with and without aligning the scan lines (median of differences), and the clearer result is kept: aligning removes line offsets, but also rows that run along the scan lines.
+2. **Take out the atomic rows.** A grey opening across the rows, just wider than their 0.51 nm spacing, leaves the depth *between* them.
+   An O tip shows their tops almost as high as the Cu, so their mean says little.
+3. **Take out adsorbates.** Spots more than 30 pm high and shorter than 4 nm along the rows are levelled, or the Cu beside one would look low.
+4. **Find troughs.** On each line across the rows, windows of 1.5 to 12 nm are compared with the Cu on both sides, and the lower side counts.
+   A step or a tilt is lower on one side only.
+   Every part of a trough has to be low, and the Cu beside it level.
+5. **Direction.** The angle at which the troughs add up to the most, searched over 180° in every frame.
+6. **Join and decide.** Troughs are joined along the rows by majority over 4 nm, cut at half depth, and kept if they are 8 to 60 pm deep, at least 1.5 nm wide and 4 nm long, and even in depth.
+
+Limits:
+
+- Set on 70 overview scans, most at -200 mV and 100 pA, and checked by eye on the same scans, so there is no independent test yet.
+  On those, no false patch is left, but a few rows at the edge of the frame are missed.
+- The depth changes with bias and current, and a CO tip shows the rows *higher* than the Cu, so they are not found.
+- Rows cut off by the edge of the frame are sometimes missed or found only in part.
+- Bright adsorbates on a row are marked as row.
+
+As a library: `CuoxMaskFinder::default().find(&z, size_m)`, with `read_sxm` to read the file and `SxmChannel::forward_array` for `z`.
+
+## An image: bands across the frame
+
+Any other image goes to the older `CuoxRowDetector`, which the rest of this page describes.
+
 ## Running it
 
 ```bash

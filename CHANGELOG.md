@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **`cuox-finder` reads `.sxm` scans and marks the CuOx rows pixel by pixel.**
+  `CuoxMaskFinder` finds several rows of different width, rows that end in the frame, and says when there are none.
+  `--overlay` and `--mask` write pictures to check it by.
+  Images still go to `CuoxRowDetector`, as before.
 - **Shared types for the tip-safety rules and the O-tip routine.**
   - `machine_state` holds `MachineState` (the Z loop and what it regulates on, bias, scan, PLL, Z, contact, tip), `Command` and `Rule` for refusing an operation before it is sent, and `Requirement` for what a routine needs to start.
     An unknown fact counts as unsafe.
