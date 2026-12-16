@@ -24,6 +24,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   Tested on the mock only: `PLL.FreqRangeGet` has not been checked to be the limit to either side.
 - **The mock's Z loop opens on a withdraw and on going home**, and `go_z_home` moves the tip by what `set_z_home` set.
 - **Breaking (library):** `SpmError` has a new variant, `Refused`.
+- **The mock can show the tip in its scans.**
+  `MockControllerBuilder::surface` puts a Cu(110) surface with CuOx bands under the tip, and the scan advances by a line with every `scan_wait_end_of_line`.
+  How the bands look depends on whether the tip is clean, carries an O atom or is damaged, and the tip can change in the middle of a scan.
+  Cu and O tips overlap by default, as on real frames; `Contrast::Clear` separates them for tests of a routine.
+  `MockObservations` records what the tip really was, for every line.
+  Without `surface` a frame is the tilted plane it was.
+- **`line_reader`** hands out the lines of a running scan, as a `LineClassifier` takes them.
+  Not tried on an instrument yet.
 
 ### Removed
 

@@ -10,6 +10,9 @@
 //!   entirely by this one signal, the model is what selects the outcome. See
 //!   [`models`] for ready-made models and [`MockControllerBuilder::freq_shift`]
 //!   to supply your own.
+//! * **Surface** — what a scan shows: Cu(110) with CuOx bands, drawn line by
+//!   line by a tip that is clean, carries an O atom or is damaged. See
+//!   [`surface`] and [`MockControllerBuilder::surface`].
 //! * **Fault injection** — make any controller method fail on its Nth call (or
 //!   every call) with a chosen [`FaultKind`], including a connection drop. This
 //!   is how you test that the routine cleans up (withdraws, tears down) when an
@@ -75,10 +78,14 @@ use crate::controllers::{
 use crate::loop_model::{Sample, ZLoop};
 
 pub mod sim;
+pub mod surface;
+use crate::machine_state::TipCondition;
 use crate::signal_registry::SignalIndex;
 use nanonis_rs::scan::{ScanLineEnd, ScanLineMovement};
 pub use sim::{DriftScenario, FreqShiftNoise, ZNoise};
 use sim::{FreqShiftState, ZState};
+pub use surface::{Contrast, CuOxSurface, SurfaceScenario, TipLook};
+use surface::{RETRACE_OFFSET_M, SurfaceSignals, SurfaceSim, frame_size};
 
 use crate::spm_controller::{
     AcquisitionMode, Capability, DataStreamStatus, DriftComp, Result, ScanBuffer, SpmController,
@@ -185,9 +192,10 @@ pub struct MockObservations {
     pub multi_pass_active: Option<bool>,
     /// The scan buffer, as `scan_buffer_set` last left it.
     pub scan_buffer: ScanBuffer,
-    /// Line ends `scan_wait_end_of_line` will hand out, in order. Once these
-    /// run out it reports a timeout, so a loop that never checks `timed_out`
-    /// spins forever here rather than on the machine.
+    /// Line ends `scan_wait_end_of_line` will hand out, in order, before any
+    /// of a scanned [`CuOxSurface`]. Once these run out it reports a timeout,
+    /// so a loop that never checks `timed_out` spins forever here rather than
+    /// on the machine.
     pub scan_line_ends: VecDeque<ScanLineEnd>,
     /// Whether the Z controller reports itself on. Tests that care about the
     /// feedback loop being closed flip this.
@@ -210,6 +218,14 @@ pub struct MockObservations {
     /// Simulated time since the Z move, s, as far as the drifting Z has
     /// streamed: the clock a [`DriftScenario`]'s truth is read on.
     pub z_sim_time_s: f64,
+    /// What the tip really is, whatever a classifier says. `None` without a
+    /// [`SurfaceScenario`].
+    pub tip: Option<TipCondition>,
+    /// How that tip images the surface.
+    pub tip_look: Option<TipLook>,
+    /// What the tip was for every line of the latest scan, in the order
+    /// scanned.
+    pub scanned_tips: Vec<TipCondition>,
 }
 
 impl Default for MockObservations {
@@ -253,6 +269,9 @@ impl Default for MockObservations {
             },
             drift_comp_writes: Vec::new(),
             z_sim_time_s: 0.0,
+            tip: None,
+            tip_look: None,
+            scanned_tips: Vec::new(),
             scan_line_ends: VecDeque::new(),
             scan_buffer: ScanBuffer {
                 channels: vec![SignalIndex(0), SignalIndex(30)],
@@ -375,6 +394,8 @@ pub struct MockController {
     /// the Z and current signals, when
     /// [`MockControllerBuilder::loop_model`] set one up.
     loop_sim: Option<LoopSim>,
+    /// What a scan shows, when [`MockControllerBuilder::surface`] set it up.
+    surface: Option<SurfaceSim>,
 }
 
 /// The Z loop model behind the mock's Z-controller: which signal indices
@@ -1050,9 +1071,15 @@ impl SpmController for MockController {
 
     // -- Scanning --
 
-    fn scan_action(&mut self, action: ScanAction, _direction: ScanDirection) -> Result<()> {
+    fn scan_action(&mut self, action: ScanAction, direction: ScanDirection) -> Result<()> {
         self.enter("scan_action")?;
         let mut obs = self.obs.lock();
+        if matches!(action, ScanAction::Start)
+            && let Some(sim) = &mut self.surface
+        {
+            let up = matches!(direction, ScanDirection::Up);
+            sim.start(self.scan_frame, up, &mut obs);
+        }
         match action {
             ScanAction::Start | ScanAction::Resume => obs.scan_running = true,
             ScanAction::Stop | ScanAction::Pause => obs.scan_running = false,
@@ -1096,6 +1123,9 @@ impl SpmController for MockController {
     fn scan_frame_set(&mut self, frame: ScanFrame) -> Result<()> {
         self.enter("scan_frame_set")?;
         self.scan_frame = frame;
+        if let Some(sim) = &mut self.surface {
+            sim.set_up_anew(frame, &mut self.obs.lock());
+        }
         Ok(())
     }
 
@@ -1106,39 +1136,56 @@ impl SpmController for MockController {
 
     fn scan_buffer_set(&mut self, buffer: &ScanBuffer) -> Result<()> {
         self.enter("scan_buffer_set")?;
-        self.obs.lock().scan_buffer = buffer.clone();
+        let mut obs = self.obs.lock();
+        obs.scan_buffer = buffer.clone();
+        if let Some(sim) = &mut self.surface {
+            sim.set_up_anew(self.scan_frame, &mut obs);
+        }
         Ok(())
     }
 
     fn scan_wait_end_of_line(&mut self, _timeout: Duration) -> Result<ScanLineEnd> {
         self.enter("scan_wait_end_of_line")?;
-        Ok(self
-            .obs
-            .lock()
-            .scan_line_ends
-            .pop_front()
-            .unwrap_or(ScanLineEnd {
-                timed_out: true,
-                line: -1,
-                movement: ScanLineMovement::Forward,
-                pass: -1,
-            }))
+        let mut obs = self.obs.lock();
+        if let Some(scripted) = obs.scan_line_ends.pop_front() {
+            return Ok(scripted);
+        }
+        if obs.scan_running
+            && let Some(sim) = &mut self.surface
+            && let Some(end) = sim.next_line(&mut obs)
+        {
+            return Ok(end);
+        }
+        Ok(ScanLineEnd {
+            timed_out: true,
+            line: -1,
+            movement: ScanLineMovement::Forward,
+            pass: -1,
+        })
     }
 
     fn scan_frame_data_grab(
         &mut self,
-        _signal: SignalIndex,
+        signal: SignalIndex,
         forward: bool,
     ) -> Result<(String, Vec<Vec<f32>>, bool)> {
         self.enter("scan_frame_data_grab")?;
+        let buffer = &self.obs.lock().scan_buffer;
+        if let Some(sim) = &self.surface {
+            let (pixels, up) = sim.pixels(signal, forward, buffer).ok_or_else(|| {
+                SpmError::Protocol(format!("the scan does not record signal {}", signal.0))
+            })?;
+            return Ok(("mock_channel".into(), pixels, up));
+        }
         // A frame the size of the buffer: a tilt along the fast axis and
         // a retrace sitting 1 pm above the trace, so whatever reads the
         // frame has a slope to remove and a difference to find.
-        let (pixels, lines) = {
-            let buffer = &self.obs.lock().scan_buffer;
-            (buffer.pixels.max(1) as usize, buffer.lines.max(1) as usize)
+        let (pixels, lines) = frame_size(buffer);
+        let offset = if forward {
+            0.0
+        } else {
+            RETRACE_OFFSET_M as f32
         };
-        let offset = if forward { 0.0 } else { 1e-12 };
         let frame = (0..lines)
             .map(|_| {
                 (0..pixels)
@@ -1313,6 +1360,7 @@ pub struct MockControllerBuilder {
     approach_polls: usize,
     z_drift: Option<(SignalIndex, DriftScenario)>,
     loop_sim: Option<LoopSim>,
+    surface: Option<(SignalIndex, SurfaceScenario)>,
 }
 
 impl MockControllerBuilder {
@@ -1332,6 +1380,7 @@ impl MockControllerBuilder {
             noise_seed: 0x5EED_5EED,
             z_drift: None,
             loop_sim: None,
+            surface: None,
             faults_once: HashMap::new(),
             faults_always: HashMap::new(),
             capabilities: all_capabilities(),
@@ -1445,10 +1494,19 @@ impl MockControllerBuilder {
 
     /// Finish building.
     pub fn build(self) -> MockController {
-        let obs = MockObservations {
+        let mut obs = MockObservations {
             connected: self.start_connected,
             ..Default::default()
         };
+        let surface = self.surface.map(|(z, scenario)| {
+            let signals = SurfaceSignals {
+                z,
+                current: self.current_index,
+                freq_shift: self.freq_shift_index,
+                other: self.default_signal,
+            };
+            SurfaceSim::new(scenario, signals, self.noise_seed, &mut obs)
+        });
         MockController {
             obs: Arc::new(Mutex::new(obs)),
             freq_shift_index: self.freq_shift_index,
@@ -1475,6 +1533,7 @@ impl MockControllerBuilder {
             }),
             loops: mock_controllers(),
             loop_sim: self.loop_sim,
+            surface,
         }
     }
 
@@ -1532,6 +1591,19 @@ impl MockControllerBuilder {
             model,
             last_tap: None,
         });
+        self
+    }
+
+    /// Scan a [`CuOxSurface`] with a tip whose condition shows, its height on
+    /// the signal `z`. Without this a frame is a tilted plane.
+    ///
+    /// A scan advances by one line in one direction with every
+    /// `scan_wait_end_of_line`, and by nothing else: no time passes while
+    /// nobody waits. Until the first one starts, a frame reads NaN. The true
+    /// tip is in [`MockObservations::tip`]. The signal
+    /// the tip model answers for is not tied to it outside a scan.
+    pub fn surface(mut self, z: SignalIndex, scenario: SurfaceScenario) -> Self {
+        self.surface = Some((z, scenario));
         self
     }
 
