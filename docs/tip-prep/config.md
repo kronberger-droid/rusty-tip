@@ -132,17 +132,27 @@ max_unstable_sites = 3    # sites read before an unstable reading ends a round
 A batch is set in time, not in samples: the samples follow from the rate the stream actually arrives at, so the gates mean the same at any rate.
 The drift gate is a fitted slope, and a slope's scatter grows steeply as the batch gets shorter; on a tenth of a second the 0.5 Hz/s gate rejected the noise of a steady signal more than half the time in the noisy regime, on half a second it passes it.
 
-A batch that is mostly one exact value is refused whatever the gates say: that is a PLL at its rail or out of lock, not a reading.
+A batch that is mostly one exact value is refused whatever the gates say: that is a PLL at its rail or out of lock, not a reading, and the [contact guard](#tip_prepcontact_guard--what-to-do-in-contact) deals with it.
 A read that finds no batch inside the gates within its retries is not used: tip prep moves to a fresh site and reads again, up to `max_unstable_sites` sites.
-When none reads stable, it depends on why:
-
-- A frozen reading among them, most likely the tip in contact, never gets a pulse; the run stops.
-- Only noisy readings mean a bad tip, so the method's hardest pulse fires once and the tip moves on.
-  A second round of noisy sites stops the run.
+When none reads stable the tip is a bad one, so the method's hardest pulse fires once and the tip moves on.
+A second round of noisy sites stops the run.
 
 A signal off the stream, or any signal without one, is polled, one round trip each, so a batch is capped at 100 samples whatever the duration asks for.
 
 `read_timeout_secs` is still accepted so v1-era configs parse, but the read path ignores it: a read is bounded by `read_retry_count`.
+
+## `[tip_prep.contact_guard]` — what to do in contact
+
+A frequency shift within 2 % of the PLL's limit, or a frozen one, is taken as the tip in contact.
+No pulse is fired there; [the algorithm page](algorithm.md#contact) has the steps.
+
+```toml
+[tip_prep.contact_guard]
+enabled = true          # false: only a frozen reading is noticed, and it ends the run
+max_contacts = 3        # sites in a row in contact before backing off and pulsing
+back_off_nm = 10.0      # distance off the surface for that pulse (nm)
+relock_wait_ms = 3000   # time the PLL gets to lock again off the surface (ms)
+```
 
 ## `[tip_prep.stability]` — is the tip *stable*, not just sharp
 

@@ -12,6 +12,7 @@ Labels come afterwards, by hand: a good fingerprint is one with good resolution.
 A frequency shift within 2 % of the PLL's limit, or a frozen one, is the tip in contact.
 The tip moves to a new site; after three contacts in a row it backs off a few nanometres, pulses, and the run goes on until its budget ends.
 One config switch turns the guard off.
+Built: see [how tip preparation works](../tip-prep/algorithm.md#contact).
 
 **Dip.**
 From the height the loop holds at -0.2 V and 100 pA, the tip goes 300 pm away from the surface and then 700 pm toward it, which is 400 pm past the start.
@@ -73,8 +74,10 @@ Safe Tip during the run and a lower landing setpoint are config options, off unt
 
 ## To check on the instrument
 
-- Which way Z counts: the lab notes say it grows toward the surface, the mock has it the other way round.
-  The dip depth depends on it.
+- Which way Z counts.
+  Assumed: + is away from the surface and - toward it, as the mock has it, with a config option for a machine that differs.
+  The lab notes of October say the opposite, so watch Z in the first approach: the step home (+50 nm) has to retract.
+  The dip depth and backing off from contact depend on it.
 - Whether `PLL.FreqRangeGet` is the range to either side; railed readings sat at ±76.29 Hz.
 - Why Safe Tip trips when landing at 100 pA.
 

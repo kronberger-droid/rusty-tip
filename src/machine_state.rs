@@ -27,6 +27,12 @@ use crate::spm_error::SpmError;
 /// Share of the PLL's limit from which a frequency shift counts as railed.
 const RAIL_SHARE: f64 = 0.98;
 
+/// The PLL's two loops, in the order they are switched on.
+pub(crate) const PLL_LOOPS: [ControllerId; 2] = [
+    ControllerId::PllAmplitude { modulator: 1 },
+    ControllerId::PllPhase { modulator: 1 },
+];
+
 /// Which way the Z signal counts. It differs between instruments, and a
 /// depth taken with the wrong one turns a limit into a crash, so nothing here
 /// assumes one.
@@ -83,11 +89,16 @@ pub struct PllState {
     pub loops_on: bool,
 }
 
+/// Whether a shift sits at the end of a PLL's range.
+pub(crate) fn railed(freq_shift_hz: f64, limit_hz: f64) -> bool {
+    freq_shift_hz.is_nan() || freq_shift_hz.abs() >= RAIL_SHARE * limit_hz
+}
+
 impl PllState {
     /// The shift sits at the end of the range: the PLL has lost the
     /// resonance, most likely since the tip touches the surface.
     pub fn railed(&self) -> bool {
-        self.freq_shift_hz.is_nan() || self.freq_shift_hz.abs() >= RAIL_SHARE * self.limit_hz
+        railed(self.freq_shift_hz, self.limit_hz)
     }
 
     pub fn ok(&self) -> bool {
@@ -200,10 +211,7 @@ fn read_pll(
     let limit_hz = controller.pll_limit_hz()?;
     let freq_shift_hz = controller.read_signal(freq_shift, true)?;
     let mut loops_on = true;
-    for id in [
-        ControllerId::PllAmplitude { modulator: 1 },
-        ControllerId::PllPhase { modulator: 1 },
-    ] {
+    for id in PLL_LOOPS {
         loops_on &= controller.read_controller(id)?.enabled;
     }
     Ok(PllState {

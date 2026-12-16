@@ -21,7 +21,8 @@ pub struct CycleEvent {
     pub cycle: usize,
     /// Seconds since the budget clock started.
     pub elapsed_secs: f64,
-    /// Frequency shift measured after the reposition, in Hz.
+    /// Frequency shift measured after the reposition, in Hz. Not a reading
+    /// when the tip landed in contact, see [`ContactEvent`].
     pub freq_shift: f64,
     /// The pulse as fired, sign included, in volts.
     pub pulse_voltage: f64,
@@ -76,6 +77,26 @@ impl LogEvent for MaxPulseEvent {
     const KIND: &'static str = "tip_prep/max_pulse";
 }
 
+/// The frequency shift sat at the PLL's limit or was frozen, so the tip is
+/// taken to be in contact. One per site.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct ContactEvent {
+    /// Mean of the batch, in Hz.
+    pub freq_shift: f64,
+    /// Largest shift the PLL can follow, in Hz, unless the controller
+    /// could not say.
+    pub limit_hz: Option<f64>,
+    /// Whether most of the batch was one exact value.
+    pub frozen: bool,
+    /// Sites in contact in a row, this one included. At the configured
+    /// number the tip backs off and pulses.
+    pub in_a_row: usize,
+}
+
+impl LogEvent for ContactEvent {
+    const KIND: &'static str = "tip_prep/contact";
+}
+
 /// The run switched to a config handed to it while running, between two
 /// pulse cycles.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -100,6 +121,7 @@ pub fn log_schema() -> ToolSchema {
         .with::<CycleEvent>()
         .with::<PhaseEvent>()
         .with::<MaxPulseEvent>()
+        .with::<ContactEvent>()
         .with::<ConfigReloadedEvent>()
         .with::<ControllerAppliedEvent>()
         .with::<ControllerReading>()

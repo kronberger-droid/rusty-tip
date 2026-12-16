@@ -137,6 +137,15 @@ pub struct ZHome {
     pub position_m: f64,
 }
 
+impl ZHome {
+    /// What a calibrated approach needs: back off 50 nm from wherever the
+    /// tip is.
+    pub const APPROACH: ZHome = ZHome {
+        mode: ZHomeMode::Relative,
+        position_m: 50e-9,
+    };
+}
+
 /// Safe-tip handling for a run.
 ///
 /// The harness records the safe-tip state before touching it and puts it
@@ -178,10 +187,7 @@ impl RunSetup {
 impl Default for RunSetup {
     fn default() -> Self {
         RunSetup {
-            z_home: Some(ZHome {
-                mode: ZHomeMode::Relative,
-                position_m: 50e-9,
-            }),
+            z_home: Some(ZHome::APPROACH),
             safe_tip: None,
         }
     }
@@ -366,11 +372,7 @@ fn apply_run_setup(
     before: &mut Option<SafeTipSnapshot>,
 ) -> Result<(), SpmError> {
     if let Some(home) = setup.z_home {
-        rt.logged(
-            "set_z_home",
-            serde_json::json!({ "mode": format!("{:?}", home.mode), "position_m": home.position_m }),
-            |c| c.set_z_home(home.mode, home.position_m),
-        )?;
+        ZCtrl { rt: &mut *rt }.set_home(home)?;
         log::info!(
             "Z home: mode={:?}, pos={:.0} nm",
             home.mode,

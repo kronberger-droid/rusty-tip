@@ -192,9 +192,13 @@ pub struct MockObservations {
     /// Whether the Z controller reports itself on. Tests that care about the
     /// feedback loop being closed flip this.
     pub z_controller_on: bool,
-    /// Where `set_z_position` last put the tip, m. With a loop model the
-    /// model holds the position instead.
+    /// Where `set_z_position` or `go_z_home` last put the tip, m; zero, the
+    /// surface, after an approach. With a loop model the model holds the
+    /// position instead.
     pub z_position_m: f64,
+    /// The Z home position, as `set_z_home` last left it. `go_z_home` takes
+    /// it as relative, away from the surface.
+    pub z_home_m: f64,
     /// Whether the Z controller reports safe-tip protection as having fired.
     /// Takes precedence over `z_controller_on`, as it does on the machine:
     /// a tripped safe-tip has already switched the controller off.
@@ -235,6 +239,7 @@ impl Default for MockObservations {
             multi_pass_active: None,
             z_controller_on: true,
             z_position_m: 0.0,
+            z_home_m: 0.0,
             safe_tip_tripped: false,
             drift_comp: DriftComp {
                 enabled: false,
@@ -405,6 +410,15 @@ impl MockController {
         }
         if let Some(sim) = &mut self.loop_sim {
             sim.adopt(l);
+        }
+    }
+
+    /// The loop as a Z move leaves it: open after a withdraw or going home,
+    /// closed on landing.
+    fn z_loop_moved(&mut self, closed: bool) {
+        self.obs.lock().z_controller_on = closed;
+        if let Some(l) = self.loops.get_mut(&ControllerId::Z) {
+            l.enabled = closed;
         }
     }
 }
@@ -800,10 +814,8 @@ impl SpmController for MockController {
         if let Some(sim) = &mut self.loop_sim {
             sim.model.disengage();
             sim.model.place(WITHDRAWN_Z_M);
-            if let Some(l) = self.loops.get_mut(&ControllerId::Z) {
-                l.enabled = false;
-            }
         }
+        self.z_loop_moved(false);
         Ok(())
     }
 
@@ -812,16 +824,14 @@ impl SpmController for MockController {
         {
             let mut obs = self.obs.lock();
             obs.approach_count += 1;
-            // An approach closes the loop, as the module does.
-            obs.z_controller_on = true;
+            obs.z_position_m = 0.0;
         }
+        // An approach closes the loop, as the module does.
+        self.z_loop_moved(true);
         self.approach_polls_left = self.approach_polls;
         if let Some(sim) = &mut self.loop_sim {
             sim.model.place(APPROACHED_Z_M);
             sim.model.engage();
-            if let Some(l) = self.loops.get_mut(&ControllerId::Z) {
-                l.enabled = true;
-            }
         }
         Ok(())
     }
@@ -854,13 +864,24 @@ impl SpmController for MockController {
         Ok(())
     }
 
-    fn set_z_home(&mut self, _mode: ZHomeMode, _position: f64) -> Result<()> {
+    fn set_z_home(&mut self, _mode: ZHomeMode, position: f64) -> Result<()> {
         self.enter("set_z_home")?;
+        self.obs.lock().z_home_m = position;
         Ok(())
     }
 
     fn go_z_home(&mut self) -> Result<()> {
         self.enter("go_z_home")?;
+        let home = {
+            let mut obs = self.obs.lock();
+            obs.z_position_m += obs.z_home_m;
+            obs.z_home_m
+        };
+        if let Some(sim) = &mut self.loop_sim {
+            sim.model.disengage();
+            sim.model.place(sim.model.z_m + home);
+        }
+        self.z_loop_moved(false);
         Ok(())
     }
 
