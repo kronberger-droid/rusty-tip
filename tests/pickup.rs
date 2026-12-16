@@ -9,7 +9,7 @@ use nanonis_rs::Position;
 use common::{CURRENT, FREQ_SHIFT, Fixed, Z, guarded, inert, middle, plain, recorded};
 use rusty_tip::analyzer::cuox_mask::CuoxMaskFinder;
 use rusty_tip::analyzer::rows::RowFinder;
-use rusty_tip::config::AppConfig;
+use rusty_tip::config::{AppConfig, ContactSignal};
 use rusty_tip::event::EventAccumulator;
 use rusty_tip::limits::Limits;
 use rusty_tip::machine_state::{Requirement, TipCondition, TowardSurface};
@@ -50,6 +50,8 @@ struct Setup {
     toward: TowardSurface,
     max_dip_m: Option<f64>,
     sharp: bool,
+    /// Have the guard go by the current, and take this one for contact.
+    contact_current_a: Option<f64>,
 }
 
 impl Setup {
@@ -61,12 +63,17 @@ impl Setup {
             toward: TowardSurface::Decreasing,
             max_dip_m: Some(800e-12),
             sharp: true,
+            contact_current_a: None,
         }
     }
 
     fn run(self) -> Run {
         let mut app = AppConfig::default();
         app.safety.z_toward_surface = self.toward;
+        if self.contact_current_a.is_some() {
+            app.safety.contact_check = ContactSignal::Current;
+            app.safety.contact_current_a = self.contact_current_a;
+        }
         let mock = MockController::builder()
             .freq_shift_index(FREQ_SHIFT)
             .surface(Z, self.scenario)
@@ -167,6 +174,21 @@ fn a_damaged_tip_goes_back_to_tip_prep() {
     assert_eq!(damaging(0.0), (PickupEnd::OutOfRange, 3));
     // Contact is noticed right after the dip, without another scan.
     assert_eq!(damaging(1.0), (PickupEnd::Contact, 2));
+}
+
+/// The check right before the dip sees what the reading before it did not.
+#[test]
+fn a_dip_refused_for_contact_is_contact_and_no_error() {
+    let run = Setup {
+        contact_current_a: Some(1e-12),
+        ..Setup::new(inert())
+    }
+    .run();
+    assert_eq!(run.end, Some(PickupEnd::Contact), "{:?}", run.result);
+    assert!(run.result.is_ok());
+    assert!(run.obs.dips.is_empty());
+    assert!(run.log.custom::<DipEvent>().is_empty());
+    assert_eq!(run.tip, Some(TipCondition::Damaged));
 }
 
 #[test]

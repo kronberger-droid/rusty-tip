@@ -7,7 +7,7 @@ use crate::config::{AppConfig, TipPrepConfig};
 use crate::controller_types::BiasSweepPolarity;
 use crate::controllers::{ApplyPreset, ControllerId, PresetStore, TomlPresetStore};
 use crate::event::{Event, EventBus};
-use crate::guarded::{GuardedController, ShiftJudge};
+use crate::guarded::{GuardedController, ShiftJudge, unless_in_contact};
 use crate::machine_state::{Command, PLL_LOOPS, Requirement, TipCondition, require_pll_loops};
 use crate::routine::{
     Cycles, ExitPolicy, LandingGate, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
@@ -313,7 +313,10 @@ impl<'a> TipPrep<'a> {
                              the Z loop before running again"
                         )));
                     }
-                    let pulse_voltage = self.fire_max_pulse(rt, "unstable readings")?;
+                    let Some(pulse_voltage) = self.fire_max_pulse(rt, "unstable readings")? else {
+                        // The next cycle backs off and pulses.
+                        return Ok(Reading::Contact(read.value));
+                    };
                     rt.emit(Event::typed(&MaxPulseEvent { pulse_voltage }));
                     shaken = true;
                     site = 1;
@@ -363,7 +366,14 @@ impl<'a> TipPrep<'a> {
         )?;
         let wait_ms = guard.relock_wait_ms;
         if self.shift_is_back(rt, 0)? || self.shift_is_back(rt, wait_ms)? {
-            return self.fire_max_pulse(rt, "contact").map(Some);
+            return match self.fire_max_pulse(rt, "contact")? {
+                Some(volts) => Ok(Some(volts)),
+                None => Err(SpmError::Workflow(format!(
+                    "the contact check still sees contact {} nm off the surface, though the \
+                     frequency shift is back; look at safety.contact_check before running again",
+                    guard.back_off_nm
+                ))),
+            };
         }
 
         log::warn!("No frequency shift off the surface either; withdrawing");
@@ -421,21 +431,36 @@ impl<'a> TipPrep<'a> {
         Ok(())
     }
 
-    /// The method's hardest pulse, where the tip is now. Returns it as fired.
-    fn fire_max_pulse(&mut self, rt: &mut Rt, reason: &str) -> Result<f64, SpmError> {
+    /// Pulse where the tip is now, and return the voltage. `None` if the
+    /// controller's own check found contact right before and it was not
+    /// fired. With the contact guard off that ends the run.
+    fn pulse_at(&self, rt: &mut Rt, volts: f64) -> Result<Option<f64>, SpmError> {
+        let tip_prep = &self.config.tip_prep;
+        let fired = rt
+            .bias()?
+            .pulse(volts, tip_prep.timing.pulse_width_ms)
+            .map(|_| volts);
+        if tip_prep.contact_guard.enabled {
+            unless_in_contact(fired)
+        } else {
+            fired.map(Some)
+        }
+    }
+
+    /// The method's hardest pulse, where the tip is now. Returns it as fired,
+    /// see [`pulse_at`](Self::pulse_at).
+    fn fire_max_pulse(&mut self, rt: &mut Rt, reason: &str) -> Result<Option<f64>, SpmError> {
         let signed_max = self.pulse.fire_max_pulse_voltage(&self.config.pulse_method);
         log::info!(
             "Executing MAX pulse #{} after {reason}: {signed_max:.3}V",
             self.pulse.pulse_count,
         );
-        rt.bias()?
-            .pulse(signed_max, self.config.tip_prep.timing.pulse_width_ms)?;
-        Ok(signed_max)
+        self.pulse_at(rt, signed_max)
     }
 
     /// The cycle's pulse, at the voltage the reading before it chose.
-    /// Returns it as fired.
-    fn fire_pulse(&mut self, rt: &mut Rt) -> Result<f64, SpmError> {
+    /// Returns it as fired, see [`pulse_at`](Self::pulse_at).
+    fn fire_pulse(&mut self, rt: &mut Rt) -> Result<Option<f64>, SpmError> {
         let voltage = self.pulse.signed_voltage();
         log::info!(
             "Executing pulse #{}: {:.3}V ({} method, {:?}{})",
@@ -449,9 +474,7 @@ impl<'a> TipPrep<'a> {
                 ""
             }
         );
-        rt.bias()?
-            .pulse(voltage, self.config.tip_prep.timing.pulse_width_ms)?;
-        Ok(voltage)
+        self.pulse_at(rt, voltage)
     }
 
     /// Choose the next pulse from the reading at its site. Contact is no
@@ -721,7 +744,10 @@ impl<'a> TipPrep<'a> {
             // reshapes nothing and the next cycle inherits the same unstable
             // apex. 0.2.3 fired engaged; an earlier v2 revision withdrew
             // first and turned this branch into a no-op.
-            let pulse_voltage = self.fire_max_pulse(rt, "a failed stability check")?;
+            let Some(pulse_voltage) = self.fire_max_pulse(rt, "a failed stability check")? else {
+                // The next cycle backs off and pulses.
+                return Ok(StabilityOutcome::Unstable(Reading::Contact(final_fs)));
+            };
             rt.emit(Event::typed(&MaxPulseEvent { pulse_voltage }));
 
             self.reposition(rt)?;
@@ -949,6 +975,7 @@ impl Routine for TipPrep<'_> {
         // Matches V1 ordering: minimize time at pulsed position to avoid
         // unintended tip changes from continued surface interaction.
         let mut last_cycle = 0;
+        let mut refused_in_a_row = 0;
         loop {
             // A config sent while running lands here, between cycles and
             // before the budgets are checked, so a lowered limit holds.
@@ -966,9 +993,26 @@ impl Routine for TipPrep<'_> {
                 );
             }
 
-            let fired = match site {
-                Reading::Shift(_) => Some(self.fire_pulse(rt)?),
-                Reading::Contact(_) => self.recover(rt)?,
+            let pulsed = match site {
+                Reading::Shift(_) => self.fire_pulse(rt)?,
+                Reading::Contact(_) => None,
+            };
+            let max_contacts = self.config.tip_prep.contact_guard.max_contacts;
+            let fired = match (pulsed, site) {
+                // Refused for contact, the tip moves on as it does after a
+                // reading that says so, and backs off just the same.
+                (None, Reading::Shift(_)) if refused_in_a_row + 1 < max_contacts => {
+                    refused_in_a_row += 1;
+                    None
+                }
+                (None, _) => {
+                    refused_in_a_row = 0;
+                    self.recover(rt)?
+                }
+                (fired, _) => {
+                    refused_in_a_row = 0;
+                    fired
+                }
             };
             if fired.is_some() {
                 rt.settle(timing.post_pulse_settle_ms)?;

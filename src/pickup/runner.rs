@@ -14,7 +14,7 @@ use crate::action::signals::StableRead;
 use crate::analyzer::rows::{Band, RowFinder};
 use crate::config::AppConfig;
 use crate::event::Event;
-use crate::guarded::{GuardedController, ShiftJudge};
+use crate::guarded::{GuardedController, ShiftJudge, unless_in_contact};
 use crate::machine_state::{Command, Requirement, TipCondition, TowardSurface};
 use crate::routine::{
     DipSpec, LandingGate, Outcome, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
@@ -281,15 +281,18 @@ impl<'a> Pickup<'a> {
             return Ok(Seen::Contact);
         }
 
-        self.dips.push(at);
         let depth_m = self.config.depth_m(dip);
         let started = Instant::now();
-        rt.tip()?.dip(&DipSpec {
+        let dipped = rt.tip()?.dip(&DipSpec {
             depth_m,
             retract_m: self.config.retract_m,
             bias_v: self.config.bias_v,
             ramp_ms: self.config.ramp_ms,
-        })?;
+        });
+        if unless_in_contact(dipped)?.is_none() {
+            return Ok(Seen::Contact);
+        }
+        self.dips.push(at);
         let trace = rt.controller().stream_since(started);
 
         let after = self.read_shift(rt)?;
