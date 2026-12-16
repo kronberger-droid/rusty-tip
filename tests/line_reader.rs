@@ -6,7 +6,10 @@ use rusty_tip::line_classifier::ScanLine;
 use rusty_tip::line_reader::LineReader;
 use rusty_tip::mock_controller::{MockController, SurfaceScenario};
 use rusty_tip::spm_controller::{ScanBuffer, SpmController};
-use rusty_tip::{Position, ScanAction, ScanDirection, ScanFrame, Signal, SignalIndex};
+use rusty_tip::{
+    Position, ScanAction, ScanDirection, ScanFrame, ScanLineEnd, ScanLineMovement, Signal,
+    SignalIndex,
+};
 
 const WAIT: Duration = Duration::from_millis(1);
 const LINES: usize = 6;
@@ -140,8 +143,53 @@ fn a_frame_left_from_an_earlier_scan_is_refused() {
     while mock.scan_status().unwrap() {
         mock.scan_wait_end_of_line(WAIT).unwrap();
     }
-    mock.observations().lock().scan_running = true;
+    {
+        let observed = mock.observations();
+        let mut observed = observed.lock();
+        observed.scan_running = true;
+        observed.scan_line_ends = [ScanLineEnd {
+            timed_out: false,
+            line: 0,
+            movement: ScanLineMovement::Forward,
+            pass: 1,
+        }]
+        .into();
+    }
     let mut reader = LineReader::new(&mut mock, &[z()]).unwrap();
     let error = reader.next_lines(&mut mock, WAIT).unwrap_err();
     assert!(error.to_string().contains("earlier scan"), "{error}");
+}
+
+/// On an instrument a wait with no scan running lasts its whole timeout.
+#[test]
+fn the_end_of_a_scan_is_not_waited_for() {
+    let mut mock = mock();
+    let mut reader = LineReader::new(&mut mock, &[z()]).unwrap();
+    mock.scan_action(ScanAction::Start, ScanDirection::Down)
+        .unwrap();
+    read_all(&mut reader, &mut mock);
+    let observed = mock.observations();
+    assert_eq!(observed.lock().count("scan_wait_end_of_line"), 2 * LINES);
+}
+
+#[test]
+fn a_wait_that_times_out_transfers_no_frame() {
+    let mut mock = mock();
+    let mut reader = LineReader::new(&mut mock, &[z()]).unwrap();
+    mock.scan_action(ScanAction::Start, ScanDirection::Down)
+        .unwrap();
+    let observed = mock.observations();
+    observed.lock().scan_line_ends = [ScanLineEnd {
+        timed_out: true,
+        line: -1,
+        movement: ScanLineMovement::Forward,
+        pass: -1,
+    }]
+    .into();
+    assert_eq!(reader.next_lines(&mut mock, WAIT).unwrap(), Some(vec![]));
+    assert_eq!(observed.lock().count("scan_frame_data_grab"), 0);
+    assert_eq!(
+        reader.next_lines(&mut mock, WAIT).unwrap().unwrap().len(),
+        1
+    );
 }

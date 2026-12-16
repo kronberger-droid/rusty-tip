@@ -47,6 +47,8 @@ pub struct LineReader {
     /// Lines handed out, by index: backward and forward.
     seen: [Vec<bool>; 2],
     grabbed: bool,
+    /// The last frames were taken with the scan over, so nothing is left.
+    drained: bool,
 }
 
 impl LineReader {
@@ -87,6 +89,7 @@ impl LineReader {
             first_row_first: None,
             seen: [vec![false; lines], vec![false; lines]],
             grabbed: false,
+            drained: false,
         })
     }
 
@@ -102,17 +105,24 @@ impl LineReader {
     /// Empty when the time ran out first. `None` once no scan is running and
     /// nothing is left to read; after a pause the next call goes on.
     ///
-    /// Each call transfers the whole frame once per channel and direction,
-    /// since a controller does not offer single lines.
+    /// With a line to read this transfers the whole frame once per channel and
+    /// direction, since a controller does not offer single lines.
     pub fn next_lines(
         &mut self,
         controller: &mut dyn SpmController,
         timeout: Duration,
     ) -> Result<Option<Vec<ScanLine>>, SpmError> {
-        controller.scan_wait_end_of_line(timeout)?;
+        // With no scan running the wait would last its whole timeout.
+        if self.drained && !controller.scan_status()? {
+            return Ok(None);
+        }
+        let end = controller.scan_wait_end_of_line(timeout)?;
         // Asked before the pixels, so that a line finishing in between is
         // read by the next call rather than lost.
         let running = controller.scan_status()?;
+        if end.timed_out && running {
+            return Ok(Some(Vec::new()));
+        }
         // Backward first: a line that finishes between the two then lacks its
         // backward half, never its forward one.
         let (backward, _) = self.grab(controller, false)?;
@@ -127,6 +137,7 @@ impl LineReader {
             ));
         }
         self.grabbed = true;
+        self.drained = !running;
         if self.first_row_first.is_none() {
             self.first_row_first = first_row_first(&done[1], scan_up);
         }

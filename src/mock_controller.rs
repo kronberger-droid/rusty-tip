@@ -85,7 +85,7 @@ use nanonis_rs::scan::{ScanLineEnd, ScanLineMovement};
 pub use sim::{DriftScenario, FreqShiftNoise, ZNoise};
 use sim::{FreqShiftState, ZState};
 pub use surface::{Contrast, CuOxSurface, SurfaceScenario, TipLook};
-use surface::{SurfaceSignals, SurfaceSim};
+use surface::{RETRACE_OFFSET_M, SurfaceSignals, SurfaceSim, frame_size};
 
 use crate::spm_controller::{
     AcquisitionMode, Capability, DataStreamStatus, DriftComp, Result, ScanBuffer, SpmController,
@@ -389,9 +389,8 @@ pub struct MockController {
     /// the Z and current signals, when
     /// [`MockControllerBuilder::loop_model`] set one up.
     loop_sim: Option<LoopSim>,
-    /// What a scan shows, when [`MockControllerBuilder::surface`] set it up,
-    /// and the signal its height is on.
-    surface: Option<(SignalIndex, SurfaceSim)>,
+    /// What a scan shows, when [`MockControllerBuilder::surface`] set it up.
+    surface: Option<SurfaceSim>,
 }
 
 /// The Z loop model behind the mock's Z-controller: which signal indices
@@ -427,27 +426,6 @@ impl MockController {
         }
         if let Some(sim) = &mut self.loop_sim {
             sim.adopt(l);
-        }
-    }
-
-    /// What the surface needs to know to draw a line.
-    fn surface_signals(&self, z: SignalIndex) -> SurfaceSignals {
-        SurfaceSignals {
-            z,
-            current: self.current_index,
-            freq_shift: self.freq_shift_index,
-            current_a: self.obs.lock().z_setpoint,
-            other: self.default_signal,
-        }
-    }
-
-    /// Bring the tip's truth in the observations up to date.
-    fn publish_tip(&self) {
-        if let Some((_, sim)) = &self.surface {
-            let mut obs = self.obs.lock();
-            obs.tip = Some(sim.tip);
-            obs.tip_look = Some(sim.look);
-            obs.scanned_tips.clone_from(&sim.scanned_tips);
         }
     }
 }
@@ -1074,15 +1052,13 @@ impl SpmController for MockController {
 
     fn scan_action(&mut self, action: ScanAction, direction: ScanDirection) -> Result<()> {
         self.enter("scan_action")?;
-        if matches!(action, ScanAction::Start)
-            && let Some((_, sim)) = &mut self.surface
-        {
-            let buffer = self.obs.lock().scan_buffer.clone();
-            let up = matches!(direction, ScanDirection::Up);
-            sim.start(self.scan_frame, buffer, up);
-            self.publish_tip();
-        }
         let mut obs = self.obs.lock();
+        if matches!(action, ScanAction::Start)
+            && let Some(sim) = &mut self.surface
+        {
+            let up = matches!(direction, ScanDirection::Up);
+            sim.start(self.scan_frame, up, &mut obs);
+        }
         match action {
             ScanAction::Start | ScanAction::Resume => obs.scan_running = true,
             ScanAction::Stop | ScanAction::Pause => obs.scan_running = false,
@@ -1126,8 +1102,8 @@ impl SpmController for MockController {
     fn scan_frame_set(&mut self, frame: ScanFrame) -> Result<()> {
         self.enter("scan_frame_set")?;
         self.scan_frame = frame;
-        if let Some((_, sim)) = &mut self.surface {
-            sim.set_up_anew(frame, self.obs.lock().scan_buffer.clone());
+        if let Some(sim) = &mut self.surface {
+            sim.set_up_anew(frame, &mut self.obs.lock());
         }
         Ok(())
     }
@@ -1139,29 +1115,24 @@ impl SpmController for MockController {
 
     fn scan_buffer_set(&mut self, buffer: &ScanBuffer) -> Result<()> {
         self.enter("scan_buffer_set")?;
-        self.obs.lock().scan_buffer = buffer.clone();
-        if let Some((_, sim)) = &mut self.surface {
-            sim.set_up_anew(self.scan_frame, buffer.clone());
+        let mut obs = self.obs.lock();
+        obs.scan_buffer = buffer.clone();
+        if let Some(sim) = &mut self.surface {
+            sim.set_up_anew(self.scan_frame, &mut obs);
         }
         Ok(())
     }
 
     fn scan_wait_end_of_line(&mut self, _timeout: Duration) -> Result<ScanLineEnd> {
         self.enter("scan_wait_end_of_line")?;
-        let (scripted, running) = {
-            let mut obs = self.obs.lock();
-            (obs.scan_line_ends.pop_front(), obs.scan_running)
-        };
-        if let Some(end) = scripted {
-            return Ok(end);
+        let mut obs = self.obs.lock();
+        if let Some(scripted) = obs.scan_line_ends.pop_front() {
+            return Ok(scripted);
         }
-        let z = self.surface.as_ref().map(|(z, _)| *z);
-        if let Some(signals) = z.filter(|_| running).map(|z| self.surface_signals(z))
-            && let Some((_, sim)) = &mut self.surface
-            && let Some((end, finished)) = sim.next_line(signals)
+        if obs.scan_running
+            && let Some(sim) = &mut self.surface
+            && let Some(end) = sim.next_line(&mut obs)
         {
-            self.publish_tip();
-            self.obs.lock().scan_running = !finished;
             return Ok(end);
         }
         Ok(ScanLineEnd {
@@ -1178,26 +1149,22 @@ impl SpmController for MockController {
         forward: bool,
     ) -> Result<(String, Vec<Vec<f32>>, bool)> {
         self.enter("scan_frame_data_grab")?;
-        let z = self.surface.as_ref().map(|(z, _)| *z);
-        if let Some(signals) = z.map(|z| self.surface_signals(z))
-            && let Some((_, sim)) = &mut self.surface
-        {
-            let buffer = self.obs.lock().scan_buffer.clone();
-            let (pixels, up) = sim
-                .pixels(signal, forward, self.scan_frame, buffer, signals)
-                .ok_or_else(|| {
-                    SpmError::Protocol(format!("the scan does not record signal {}", signal.0))
-                })?;
+        let buffer = &self.obs.lock().scan_buffer;
+        if let Some(sim) = &self.surface {
+            let (pixels, up) = sim.pixels(signal, forward, buffer).ok_or_else(|| {
+                SpmError::Protocol(format!("the scan does not record signal {}", signal.0))
+            })?;
             return Ok(("mock_channel".into(), pixels, up));
         }
         // A frame the size of the buffer: a tilt along the fast axis and
         // a retrace sitting 1 pm above the trace, so whatever reads the
         // frame has a slope to remove and a difference to find.
-        let (pixels, lines) = {
-            let buffer = &self.obs.lock().scan_buffer;
-            (buffer.pixels.max(1) as usize, buffer.lines.max(1) as usize)
+        let (pixels, lines) = frame_size(buffer);
+        let offset = if forward {
+            0.0
+        } else {
+            RETRACE_OFFSET_M as f32
         };
-        let offset = if forward { 0.0 } else { 1e-12 };
         let frame = (0..lines)
             .map(|_| {
                 (0..pixels)
@@ -1506,12 +1473,20 @@ impl MockControllerBuilder {
 
     /// Finish building.
     pub fn build(self) -> MockController {
-        let obs = MockObservations {
+        let mut obs = MockObservations {
             connected: self.start_connected,
             ..Default::default()
         };
-        let seed = self.noise_seed;
-        let mock = MockController {
+        let surface = self.surface.map(|(z, scenario)| {
+            let signals = SurfaceSignals {
+                z,
+                current: self.current_index,
+                freq_shift: self.freq_shift_index,
+                other: self.default_signal,
+            };
+            SurfaceSim::new(scenario, signals, self.noise_seed, &mut obs)
+        });
+        MockController {
             obs: Arc::new(Mutex::new(obs)),
             freq_shift_index: self.freq_shift_index,
             current_index: self.current_index,
@@ -1537,12 +1512,8 @@ impl MockControllerBuilder {
             }),
             loops: mock_controllers(),
             loop_sim: self.loop_sim,
-            surface: self
-                .surface
-                .map(|(z, scenario)| (z, SurfaceSim::new(scenario, seed))),
-        };
-        mock.publish_tip();
-        mock
+            surface,
+        }
     }
 
     /// Stream `index` as a Z position drifting at `drift_m_s`, where one m/s
@@ -1607,7 +1578,8 @@ impl MockControllerBuilder {
     ///
     /// A scan advances by one line in one direction with every
     /// `scan_wait_end_of_line`, and by nothing else: no time passes while
-    /// nobody waits. The true tip is in [`MockObservations::tip`]. The signal
+    /// nobody waits. Until the first one starts, a frame reads NaN. The true
+    /// tip is in [`MockObservations::tip`]. The signal
     /// the tip model answers for is not tied to it outside a scan.
     pub fn surface(mut self, z: SignalIndex, scenario: SurfaceScenario) -> Self {
         self.surface = Some((z, scenario));

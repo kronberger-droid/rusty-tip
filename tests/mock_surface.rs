@@ -68,6 +68,13 @@ fn scan_to_the_end(mock: &mut MockController) {
     }
 }
 
+/// A whole scan of this signal.
+fn scan(mock: &mut MockController, signal: SignalIndex) -> Vec<Vec<f32>> {
+    start(mock, ScanDirection::Down);
+    scan_to_the_end(mock);
+    grab(mock, signal)
+}
+
 /// Positions of the local maxima.
 fn peaks(values: &[f64]) -> Vec<usize> {
     (1..values.len() - 1)
@@ -93,7 +100,7 @@ fn span(values: impl IntoIterator<Item = f64>) -> f64 {
 #[test]
 fn a_band_has_the_lattice_of_cuox() {
     let mut mock = mock(plain(TipCondition::Oxygen));
-    let frame = grab(&mut mock, Z);
+    let frame = scan(&mut mock, Z);
 
     let profile: Vec<f64> = (0..PIXELS)
         .map(|c| column(&frame, c).iter().sum::<f64>() * 1e12)
@@ -112,11 +119,11 @@ fn a_band_has_the_lattice_of_cuox() {
 #[test]
 fn bands_stay_where_they_are_on_the_surface() {
     let mut mock = mock(plain(TipCondition::Oxygen));
-    let before = grab(&mut mock, Z);
+    let before = scan(&mut mock, Z);
     // 0.5 nm to the right is 50 pixels.
     mock.scan_frame_set(ScanFrame::new(Position::new(5e-10, 0.0), 4e-9, 2e-9, 0.0))
         .unwrap();
-    let after = grab(&mut mock, Z);
+    let after = scan(&mut mock, Z);
     for c in 0..PIXELS - 50 {
         assert!((after[10][c] - before[10][c + 50]).abs() < 1e-14, "{c}");
     }
@@ -270,7 +277,7 @@ fn a_seed_gives_the_same_scan_again() {
 fn the_frequency_shift_is_recorded_around_the_tips_own() {
     let mut mock = mock(SurfaceScenario::default());
     let own = mock.observations().lock().tip_look.unwrap().freq_shift_hz;
-    let frame = grab(&mut mock, FREQ_SHIFT);
+    let frame = scan(&mut mock, FREQ_SHIFT);
     let mean = frame.iter().flatten().map(|v| f64::from(*v)).sum::<f64>() / (PIXELS * LINES) as f64;
     assert!((mean - own).abs() < 0.1 * own.abs(), "{mean} against {own}");
 }

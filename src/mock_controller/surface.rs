@@ -16,7 +16,7 @@ use std::f64::consts::TAU;
 
 use nanonis_rs::scan::{ScanFrame, ScanLineEnd, ScanLineMovement};
 
-use super::Rng;
+use super::{MockObservations, Rng};
 use crate::machine_state::TipCondition;
 use crate::signal_registry::SignalIndex;
 use crate::spm_controller::ScanBuffer;
@@ -28,7 +28,7 @@ const ALONG_PERIOD_M: f64 = 0.36e-9;
 /// Over which the height falls from the bare Cu to the first trough.
 const EDGE_M: f64 = 0.25e-9;
 /// How far the retrace sits above the trace.
-const RETRACE_OFFSET_M: f64 = 1e-12;
+pub(super) const RETRACE_OFFSET_M: f64 = 1e-12;
 
 /// The sample. Fixed in space, so moving the scan frame moves the view.
 #[derive(Debug, Clone, PartialEq)]
@@ -181,12 +181,21 @@ impl SurfaceScenario {
 /// The pixels of one channel and direction, NaN where not scanned yet.
 type Pixels = Vec<Vec<f32>>;
 
+/// Pixels in a line and lines in a frame, at least one of each.
+pub(super) fn frame_size(buffer: &ScanBuffer) -> (usize, usize) {
+    (buffer.pixels.max(1) as usize, buffer.lines.max(1) as usize)
+}
+
+fn nothing_scanned(buffer: &ScanBuffer) -> Pixels {
+    let (width, lines) = frame_size(buffer);
+    vec![vec![f32::NAN; width]; lines]
+}
+
 /// A scan as far as it has come.
 #[derive(Debug, Clone)]
 struct Scan {
-    /// Which one since the run started; `None` for the frame that was there
-    /// before the first.
-    number: Option<usize>,
+    /// Which one since the run started.
+    number: usize,
     frame: ScanFrame,
     buffer: ScanBuffer,
     up: bool,
@@ -196,9 +205,8 @@ struct Scan {
 }
 
 impl Scan {
-    fn new(number: Option<usize>, frame: ScanFrame, buffer: ScanBuffer, up: bool) -> Self {
-        let empty =
-            vec![vec![f32::NAN; buffer.pixels.max(1) as usize]; buffer.lines.max(1) as usize];
+    fn new(number: usize, frame: ScanFrame, buffer: ScanBuffer, up: bool) -> Self {
+        let empty = nothing_scanned(&buffer);
         let pixels = buffer
             .channels
             .iter()
@@ -214,12 +222,8 @@ impl Scan {
         }
     }
 
-    fn lines(&self) -> usize {
-        self.buffer.lines.max(1) as usize
-    }
-
     fn finished(&self) -> bool {
-        self.ends >= 2 * self.lines()
+        self.ends >= 2 * frame_size(&self.buffer).1
     }
 }
 
@@ -229,91 +233,85 @@ pub(super) struct SurfaceSignals {
     pub z: SignalIndex,
     pub current: SignalIndex,
     pub freq_shift: SignalIndex,
-    /// The current the loop holds.
-    pub current_a: f64,
     /// What every other signal reads.
     pub other: f64,
 }
 
-/// The surface, the tip over it, and the scan.
+/// The surface and the scan over it. The tip is in the [`MockObservations`]
+/// and nowhere else, so what is recorded is what draws.
 #[derive(Debug, Clone)]
 pub(super) struct SurfaceSim {
     scenario: SurfaceScenario,
-    pub tip: TipCondition,
-    pub look: TipLook,
+    signals: SurfaceSignals,
     scan: Option<Scan>,
     scans_started: usize,
-    /// The tip behind every line of the scan, in the order scanned.
-    pub scanned_tips: Vec<TipCondition>,
     rng: Rng,
 }
 
 impl SurfaceSim {
-    pub fn new(scenario: SurfaceScenario, seed: u64) -> Self {
-        let mut rng = Rng::new(seed);
+    pub fn new(
+        scenario: SurfaceScenario,
+        signals: SurfaceSignals,
+        seed: u64,
+        obs: &mut MockObservations,
+    ) -> Self {
         let tip = scenario.tip;
-        Self {
-            look: TipLook::draw(tip, scenario.contrast, &mut rng),
-            tip,
+        let mut sim = Self {
             scenario,
+            signals,
             scan: None,
             scans_started: 0,
-            scanned_tips: Vec::new(),
-            rng,
-        }
+            rng: Rng::new(seed),
+        };
+        sim.change_tip(tip, obs);
+        sim
     }
 
-    fn change_tip(&mut self, to: TipCondition) {
-        self.tip = to;
-        self.look = TipLook::draw(to, self.scenario.contrast, &mut self.rng);
+    fn change_tip(&mut self, to: TipCondition, obs: &mut MockObservations) {
+        obs.tip = Some(to);
+        obs.tip_look = Some(TipLook::draw(to, self.scenario.contrast, &mut self.rng));
     }
 
-    pub fn start(&mut self, frame: ScanFrame, buffer: ScanBuffer, up: bool) {
-        self.begin(Some(self.scans_started), frame, buffer, up);
+    /// Begin a scan with the buffer in the observations.
+    pub fn start(&mut self, frame: ScanFrame, up: bool, obs: &mut MockObservations) {
+        self.begin(self.scans_started, frame, up, obs);
         self.scans_started += 1;
     }
 
-    fn begin(&mut self, number: Option<usize>, frame: ScanFrame, buffer: ScanBuffer, up: bool) {
-        self.scanned_tips.clear();
-        self.scan = Some(Scan::new(number, frame, buffer, up));
+    fn begin(&mut self, number: usize, frame: ScanFrame, up: bool, obs: &mut MockObservations) {
+        obs.scanned_tips.clear();
+        self.scan = Some(Scan::new(number, frame, obs.scan_buffer.clone(), up));
     }
 
     /// Frame or buffer changed, so the pixels no longer belong to them: the
     /// scan begins again from its first line, as the same one.
-    pub fn set_up_anew(&mut self, frame: ScanFrame, buffer: ScanBuffer) {
-        if let Some(Scan { number, up, .. }) = self.scan.take()
-            && number.is_some()
-        {
-            self.begin(number, frame, buffer, up);
+    pub fn set_up_anew(&mut self, frame: ScanFrame, obs: &mut MockObservations) {
+        if let Some(Scan { number, up, .. }) = self.scan {
+            self.begin(number, frame, up, obs);
         }
     }
 
-    /// Finish one line in one direction. Returns its end and whether the scan
-    /// ended with it, or `None` without a scan to go on with.
-    pub fn next_line(&mut self, signals: SurfaceSignals) -> Option<(ScanLineEnd, bool)> {
-        if self.scan.as_ref()?.finished() {
-            return None;
-        }
-        let mut scan = self.scan.take()?;
+    /// Finish one line in one direction, and the scan with the last of them.
+    /// `None` without a scan to go on with.
+    pub fn next_line(&mut self, obs: &mut MockObservations) -> Option<ScanLineEnd> {
+        let mut scan = self.scan.take_if(|scan| !scan.finished())?;
         let (line, forward) = (scan.ends / 2, scan.ends.is_multiple_of(2));
         if forward {
-            let due: Vec<TipCondition> = self
-                .scenario
-                .tip_changes
-                .iter()
-                .filter(|(s, l, _)| Some(*s) == scan.number && *l == line)
-                .map(|(_, _, to)| *to)
-                .collect();
-            for to in due {
-                self.change_tip(to);
+            for i in 0..self.scenario.tip_changes.len() {
+                let (in_scan, at, to) = self.scenario.tip_changes[i];
+                if (in_scan, at) == (scan.number, line) {
+                    self.change_tip(to, obs);
+                }
             }
-            self.scanned_tips.push(self.tip);
+            obs.scanned_tips.extend(obs.tip);
         }
-        self.draw_line(&mut scan, line, forward, signals);
+        if let Some(look) = obs.tip_look {
+            self.draw_line(&mut scan, line, forward, &look, obs.z_setpoint);
+        }
         scan.ends += 1;
-        let finished = scan.finished();
+        obs.scan_running = !scan.finished();
         self.scan = Some(scan);
-        let end = ScanLineEnd {
+        Some(ScanLineEnd {
             timed_out: false,
             line: line as i32,
             movement: if forward {
@@ -322,23 +320,28 @@ impl SurfaceSim {
                 ScanLineMovement::Backward
             },
             pass: 1,
-        };
-        Some((end, finished))
+        })
     }
 
-    fn draw_line(&mut self, scan: &mut Scan, line: usize, forward: bool, signals: SurfaceSignals) {
+    fn draw_line(
+        &mut self,
+        scan: &mut Scan,
+        line: usize,
+        forward: bool,
+        look: &TipLook,
+        current_a: f64,
+    ) {
         // Rows are in the order of the image, top first, so a scan going up
         // fills them from the last. Untested on an instrument.
-        let lines = scan.lines();
+        let (width, lines) = frame_size(&scan.buffer);
         let row = if scan.up { lines - 1 - line } else { line };
-        let width = scan.buffer.pixels.max(1) as usize;
         let frame = &scan.frame;
         // The frame turns clockwise.
         let (sin, cos) = f64::from(-frame.angle_deg).to_radians().sin_cos();
         let down = (0.5 - (row as f64 + 0.5) / lines as f64) * f64::from(frame.height_m);
 
-        let surface = &self.scenario.surface;
-        let jump = self.rng.normal() * self.look.line_jumps_m;
+        let (surface, signals) = (&self.scenario.surface, self.signals);
+        let jump = self.rng.normal() * look.line_jumps_m;
         let offset = if forward {
             jump
         } else {
@@ -348,7 +351,7 @@ impl SurfaceSim {
             let right = ((column as f64 + 0.5) / width as f64 - 0.5) * f64::from(frame.width_m);
             let x = frame.center.x + right * cos - down * sin;
             let y = frame.center.y + right * sin + down * cos;
-            let height = surface.height(&self.look, x, y);
+            let height = surface.height(look, x, y);
             let z = height + surface.tilt.0 * x + surface.tilt.1 * y + offset;
             for channel in &scan.buffer.channels {
                 let value = if *channel == signals.z {
@@ -356,9 +359,9 @@ impl SurfaceSim {
                 } else if *channel == signals.freq_shift {
                     // A weak imprint of the rows, around the tip's own shift.
                     let imprint = 1.0 - 0.05 * height / surface.trough_depth_m;
-                    self.look.freq_shift_hz * imprint + self.rng.normal() * 0.02
+                    look.freq_shift_hz * imprint + self.rng.normal() * 0.02
                 } else if *channel == signals.current {
-                    signals.current_a * (1.0 + 0.02 * self.rng.normal())
+                    current_a * (1.0 + 0.02 * self.rng.normal())
                 } else {
                     signals.other
                 };
@@ -369,21 +372,20 @@ impl SurfaceSim {
         }
     }
 
-    /// The pixels of a recorded channel and whether the scan goes up. Before
-    /// the first scan this is a finished frame, as left by an earlier one.
+    /// The pixels of a channel and whether the scan goes up, or `None` if
+    /// `buffer` does not record it.
     pub fn pixels(
-        &mut self,
+        &self,
         channel: SignalIndex,
         forward: bool,
-        frame: ScanFrame,
-        buffer: ScanBuffer,
-        signals: SurfaceSignals,
+        buffer: &ScanBuffer,
     ) -> Option<(Pixels, bool)> {
-        if self.scan.is_none() {
-            self.begin(None, frame, buffer, false);
-            while self.next_line(signals).is_some() {}
+        match &self.scan {
+            Some(scan) => Some((scan.pixels.get(&(channel, forward))?.clone(), scan.up)),
+            None => buffer
+                .channels
+                .contains(&channel)
+                .then(|| (nothing_scanned(buffer), false)),
         }
-        let scan = self.scan.as_ref()?;
-        Some((scan.pixels.get(&(channel, forward))?.clone(), scan.up))
     }
 }
