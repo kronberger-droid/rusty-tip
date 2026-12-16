@@ -304,7 +304,8 @@ pub(super) struct Instrument {
 }
 
 /// The surface and the scan over it. The tip is in the [`MockObservations`]
-/// and nowhere else, so what is recorded is what draws.
+/// and nowhere else, so what is recorded there is what draws. Only the pixels
+/// of a [`Recording`] are kept here, and its name there.
 #[derive(Debug, Clone)]
 pub(super) struct SurfaceSim {
     scenario: SurfaceScenario,
@@ -381,12 +382,10 @@ impl SurfaceSim {
         if let (Some(now), true) = (&self.recording, fitting.len() > 1) {
             fitting.retain(|r| !Arc::ptr_eq(r, now));
         }
-        self.recording = if fitting.is_empty() {
-            None
-        } else {
+        self.recording = (!fitting.is_empty()).then(|| {
             let pick = (self.dice.uniform() * fitting.len() as f64) as usize;
-            Some(fitting[pick.min(fitting.len() - 1)].clone())
-        };
+            fitting[pick].clone()
+        });
         obs.recording = self.recording.as_ref().map(|r| r.name().to_owned());
     }
 
@@ -497,12 +496,6 @@ impl SurfaceSim {
         (own * (at.depth_m / FREQ_SHIFT_DECAY_M).exp()).clamp(-at.pll_limit_hz, at.pll_limit_hz)
     }
 
-    /// What `look` sees at a place under the scanner, pits included.
-    fn height(&self, look: &TipLook, x: f64, y: f64) -> f64 {
-        let (x, y) = self.on_sample(x, y);
-        self.with_pits(self.scenario.surface.height(look, x, y), x, y)
-    }
-
     /// A height at a place on the sample, after the dips there.
     fn with_pits(&self, height: f64, x: f64, y: f64) -> f64 {
         self.pits.iter().fold(height, |height, (pit, pit_m)| {
@@ -610,17 +603,18 @@ impl SurfaceSim {
             let right = ((column as f64 + 0.5) / width as f64 - 0.5) * f64::from(frame.width_m);
             let x = frame.center.x + right * cos - down * sin;
             let y = frame.center.y + right * sin + down * cos;
+            let (on_x, on_y) = self.on_sample(x, y);
             // Height without the pixel's noise, and how far the frequency
             // shift is off the mean. A recording has its own tilt, noise and
             // jumps; drawn, the shift has a weak imprint of the rows.
             let (z, shift) = match &recording {
                 Some(recording) => {
                     let (height, shift) = recording.at(x, y, forward);
-                    let (x, y) = self.on_sample(x, y);
-                    (height + self.with_pits(0.0, x, y), shift)
+                    (height + self.with_pits(0.0, on_x, on_y), shift)
                 }
                 None => {
-                    let height = self.height(look, x, y);
+                    let flat = self.scenario.surface.height(look, on_x, on_y);
+                    let height = self.with_pits(flat, on_x, on_y);
                     let z = height + tilt.0 * x + tilt.1 * y + offset;
                     (z, -0.05 * freq_shift_hz * height / trough_depth_m)
                 }
