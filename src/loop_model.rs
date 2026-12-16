@@ -18,6 +18,9 @@
 
 use crate::controllers::{ZLaw, ZLoopInput, ZQuantity};
 
+/// Over which the frequency shift grows by a factor of e toward the surface.
+pub(crate) const FREQ_SHIFT_DECAY_M: f64 = 0.3e-9;
+
 /// The sample and the surface: what the input signals depend on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plant {
@@ -42,7 +45,7 @@ impl Default for Plant {
             current_at_contact_a: 1e-6,
             current_decay_per_m: 2e10,
             freq_shift_at_contact_hz: 100.0,
-            freq_shift_decay_m: 0.3e-9,
+            freq_shift_decay_m: FREQ_SHIFT_DECAY_M,
         }
     }
 }

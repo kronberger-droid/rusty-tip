@@ -471,24 +471,27 @@ impl MockController {
         self.follow_tip();
     }
 
-    /// To be called before the loop opens or the tip moves: remember the
-    /// height depths are counted from.
+    /// Remember the height depths are counted from, while the loop holds it.
     fn note_held_z(&mut self) {
         if self.loop_closed() {
             self.held_z_m = self.z_m();
         }
     }
 
-    /// The loop as a Z move leaves it: open after a withdraw or going home,
-    /// closed on landing. Closed, it brings the tip back to the height it
-    /// holds.
-    fn z_loop_moved(&mut self, closed: bool) {
+    /// Open or close the loop, everywhere that is kept. Opened, depths count
+    /// from the height it held; closed, it brings the tip back there.
+    fn switch_z_loop(&mut self, closed: bool) {
+        if !closed {
+            self.note_held_z();
+        }
         self.obs.lock().z_controller_on = closed;
         if let Some(l) = self.loops.get_mut(&ControllerId::Z) {
             l.enabled = closed;
         }
-        if closed && self.loop_sim.is_none() {
-            self.obs.lock().z_position_m = self.z_sign * self.held_z_m;
+        match &mut self.loop_sim {
+            Some(sim) => sim.switch(closed),
+            None if closed => self.obs.lock().z_position_m = self.z_sign * self.held_z_m,
+            None => {}
         }
         self.follow_tip();
     }
@@ -516,11 +519,19 @@ impl MockController {
 
     /// Let the surface know where the tip is. Called wherever that matters
     /// and not only where it moves, so no way of moving it can be missed.
-    fn follow_tip(&mut self) {
+    fn follow_tip(&mut self) -> Instrument {
         let at = self.instrument();
+        if self
+            .surface
+            .as_ref()
+            .is_some_and(|sim| sim.touches(at.depth_m))
+        {
+            self.settle_tip();
+        }
         if let Some(sim) = &mut self.surface {
             sim.follow(at, &mut self.obs.lock());
         }
+        at
     }
 
     /// Ask the tip model for the shift of the tip there is.
@@ -532,29 +543,27 @@ impl MockController {
         value
     }
 
+    /// Have the tip model say what the tip is.
+    fn condition_tip(&mut self) {
+        let value = self.ask_tip_model();
+        if let Some(sim) = &mut self.surface {
+            sim.condition(value, &mut self.obs.lock());
+        }
+    }
+
     /// Have the tip ready that the last pulse made, before it is used.
     fn settle_tip(&mut self) {
-        let asks = self
-            .surface
-            .as_ref()
-            .is_some_and(|sim| sim.asks_for_pulses(&self.obs.lock()));
-        if asks {
-            let value = self.ask_tip_model();
-            if let Some(sim) = &mut self.surface {
-                sim.condition(value, &mut self.obs.lock());
-            }
+        if self.surface.as_ref().is_some_and(|sim| sim.pulse_pending) {
+            self.condition_tip();
         }
     }
 
     /// The frequency shift over a surface, or `None` without one.
     fn surface_freq_shift(&mut self) -> Option<f64> {
-        self.follow_tip();
+        let at = self.follow_tip();
         if self.surface.as_ref()?.from_pulses {
-            let value = self.ask_tip_model();
-            let sim = self.surface.as_mut()?;
-            sim.condition(value, &mut self.obs.lock());
+            self.condition_tip();
         }
-        let at = self.instrument();
         Some(self.surface.as_ref()?.freq_shift_hz(at, &self.obs.lock()))
     }
 }
@@ -578,12 +587,15 @@ impl LoopSim {
             model.p_gain_m = p.p_gain_m;
             model.time_constant_s = p.time_constant_s;
         }
-        if loop_state.enabled != self.model.enabled {
-            if loop_state.enabled {
-                self.model.engage();
-            } else {
-                self.model.disengage();
-            }
+        self.switch(loop_state.enabled);
+    }
+
+    /// Engaging anew would start the PI terms over, so only on a change.
+    fn switch(&mut self, on: bool) {
+        match (on, self.model.enabled) {
+            (true, false) => self.model.engage(),
+            (false, true) => self.model.disengage(),
+            _ => {}
         }
     }
 
@@ -859,12 +871,13 @@ impl SpmController for MockController {
         // up as a regression slope and trip `ReadStableSignal`'s `max_slope`
         // (0.5 Hz/s by default), stalling the routine in retry backoff.
         let value = self.signal_value(index);
-        // Over a surface the PLL has a range whether or not one was set.
-        let rail_hz = self
-            .df_rail_hz
-            .or(self.surface.is_some().then_some(MOCK_PLL_LIMIT_HZ));
-        let railed = rail_hz.is_some_and(|rail| value.abs() >= rail);
-        let over_surface = self.surface.is_some();
+        // In contact the PLL streams its limit, with no scatter at all.
+        if index == self.freq_shift_index
+            && self.surface.is_some()
+            && value.abs() >= self.instrument().pll_limit_hz
+        {
+            return Ok(vec![value; num_samples]);
+        }
 
         if index == self.freq_shift_index && (self.df_noise.is_some() || self.df_rail_hz.is_some())
         {
@@ -877,8 +890,7 @@ impl SpmController for MockController {
                     };
                     // A railed PLL streams the rail itself, sample after
                     // sample, with no scatter at all.
-                    match rail_hz {
-                        Some(_) if railed && over_surface => value,
+                    match self.df_rail_hz {
                         Some(rail) => (value + deviation).clamp(-rail, rail),
                         None => value + deviation,
                     }
@@ -896,7 +908,7 @@ impl SpmController for MockController {
         // constant: a batch of one exact value is what a railed PLL streams,
         // and the stable read refuses it. Other channels stay constant; a
         // current of 1e-10 A has no room for a fixed jitter.
-        if index == self.freq_shift_index && !(railed && over_surface) {
+        if index == self.freq_shift_index {
             const JITTER_HZ: [f64; 4] = [1e-9, -1e-9, 2e-9, -2e-9];
             return Ok((0..num_samples)
                 .map(|k| value + JITTER_HZ[k % JITTER_HZ.len()])
@@ -937,16 +949,12 @@ impl SpmController for MockController {
 
     fn withdraw(&mut self, _wait: bool, _timeout: Duration) -> Result<()> {
         self.enter("withdraw")?;
-        self.note_held_z();
         {
             let mut obs = self.obs.lock();
             obs.withdraw_count += 1;
             obs.scan_running = false;
         }
-        if let Some(sim) = &mut self.loop_sim {
-            sim.model.disengage();
-        }
-        self.z_loop_moved(false);
+        self.switch_z_loop(false);
         self.place_z(self.held_z_m + WITHDRAWN_Z_M);
         Ok(())
     }
@@ -961,10 +969,9 @@ impl SpmController for MockController {
         self.approach_polls_left = self.approach_polls;
         if let Some(sim) = &mut self.loop_sim {
             sim.model.place(APPROACHED_Z_M);
-            sim.model.engage();
         }
         // An approach closes the loop, as the module does.
-        self.z_loop_moved(true);
+        self.switch_z_loop(true);
         Ok(())
     }
 
@@ -1004,11 +1011,7 @@ impl SpmController for MockController {
 
     fn go_z_home(&mut self) -> Result<()> {
         self.enter("go_z_home")?;
-        self.note_held_z();
-        if let Some(sim) = &mut self.loop_sim {
-            sim.model.disengage();
-        }
-        self.z_loop_moved(false);
+        self.switch_z_loop(false);
         let home_m = self.obs.lock().z_home_m;
         self.place_z(self.z_m() + home_m);
         Ok(())
@@ -1016,10 +1019,7 @@ impl SpmController for MockController {
 
     fn z_position(&mut self) -> Result<f64> {
         self.enter("z_position")?;
-        Ok(match &self.loop_sim {
-            Some(sim) => self.z_sign * sim.model.z_m,
-            None => self.obs.lock().z_position_m,
-        })
+        Ok(self.z_sign * self.z_m())
     }
 
     fn set_z_position(&mut self, z_m: f64) -> Result<()> {
@@ -1112,22 +1112,16 @@ impl SpmController for MockController {
 
     fn set_controller_enabled(&mut self, id: ControllerId, on: bool) -> Result<()> {
         self.enter("set_controller_enabled")?;
+        // The Z loop can always be switched, defined or not: a routine's
+        // second landing is made on it.
         if id == ControllerId::Z {
-            self.note_held_z();
+            self.switch_z_loop(on);
+            self.sync_z_loop();
+            return Ok(());
         }
         match self.loops.get_mut(&id) {
             Some(l) => {
                 l.enabled = on;
-                if id == ControllerId::Z {
-                    self.sync_z_loop();
-                    self.z_loop_moved(on);
-                }
-                Ok(())
-            }
-            // The Z loop can always be switched, defined or not: a
-            // routine's second landing is made on it.
-            None if id == ControllerId::Z => {
-                self.obs.lock().z_controller_on = on;
                 Ok(())
             }
             None => Err(SpmError::Workflow(format!(
@@ -1194,7 +1188,6 @@ impl SpmController for MockController {
 
     fn scan_action(&mut self, action: ScanAction, direction: ScanDirection) -> Result<()> {
         self.enter("scan_action")?;
-        self.settle_tip();
         let mut obs = self.obs.lock();
         if matches!(action, ScanAction::Start)
             && let Some(sim) = &mut self.surface
@@ -1268,8 +1261,8 @@ impl SpmController for MockController {
 
     fn scan_wait_end_of_line(&mut self, _timeout: Duration) -> Result<ScanLineEnd> {
         self.enter("scan_wait_end_of_line")?;
-        self.follow_tip();
-        let at = self.instrument();
+        self.settle_tip();
+        let at = self.follow_tip();
         let mut obs = self.obs.lock();
         if let Some(scripted) = obs.scan_line_ends.pop_front() {
             return Ok(scripted);
@@ -1403,10 +1396,9 @@ impl SpmController for MockController {
         let was_closed = self.loop_closed();
         if was_closed && let Some(sim) = &mut self.loop_sim {
             // The loop has long settled by the time anyone dips.
-            sim.model.step(0.1);
+            sim.model.settle(1e-3, 0.01, 5e-3, 0.1);
         }
-        self.note_held_z();
-        self.z_loop_moved(false);
+        self.switch_z_loop(false);
         if let Some(sim) = &mut self.loop_sim {
             sim.model.disengage();
         }
@@ -1418,16 +1410,13 @@ impl SpmController for MockController {
         }
         let position = self.position;
         if let Some(sim) = &mut self.surface
-            && deepest < sim.contact_depth_m()
+            && !sim.touches(deepest)
         {
             sim.dipped(deepest, position, &mut self.obs.lock());
         }
         if config.restore_feedback && was_closed {
-            if let Some(sim) = &mut self.loop_sim {
-                sim.model.place(self.held_z_m);
-                sim.model.engage();
-            }
-            self.z_loop_moved(true);
+            self.place_z(self.held_z_m);
+            self.switch_z_loop(true);
         }
         Ok(())
     }

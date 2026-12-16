@@ -1,23 +1,18 @@
 //! What a dip does to the tip of the mock, and how that shows: in the live
 //! signals, in the next scan and on the surface.
 
+mod common;
+
 use std::time::Duration;
 
+use common::{CURRENT, FREQ_SHIFT, WAIT, Z, plain, record};
 use rusty_tip::controllers::ControllerId;
 use rusty_tip::machine_state::{TipCondition, TowardSurface};
 use rusty_tip::mock_controller::{
-    Contrast, CuOxSurface, DipOdds, DipRules, MockController, MockControllerBuilder, MockDip,
-    SurfaceScenario, models,
+    DipOdds, DipRules, MockController, MockControllerBuilder, MockDip, SurfaceScenario, models,
 };
-use rusty_tip::spm_controller::{ScanBuffer, SpmController, ZHomeMode};
-use rusty_tip::{
-    MotorDirection, Position, ScanAction, ScanDirection, ScanFrame, SignalIndex, TipShaperConfig,
-};
-
-const CURRENT: SignalIndex = SignalIndex(0);
-const FREQ_SHIFT: SignalIndex = SignalIndex(2);
-const Z: SignalIndex = SignalIndex(3);
-const WAIT: Duration = Duration::from_millis(1);
+use rusty_tip::spm_controller::{SpmController, ZHomeMode};
+use rusty_tip::{MotorDirection, Position, ScanFrame, SignalIndex, TipShaperConfig};
 
 /// On the bare Cu between two bands.
 const BARE: Position = Position { x: 4.5e-9, y: 0.0 };
@@ -35,16 +30,7 @@ fn inert() -> DipRules {
 }
 
 fn scenario(dips: DipRules) -> SurfaceScenario {
-    SurfaceScenario {
-        surface: CuOxSurface {
-            tilt: (0.0, 0.0),
-            noise_m: 0.0,
-            ..CuOxSurface::default()
-        },
-        ..SurfaceScenario::default()
-    }
-    .contrast(Contrast::Clear)
-    .dips(dips)
+    plain().dips(dips)
 }
 
 fn builder(scenario: SurfaceScenario) -> MockControllerBuilder {
@@ -86,18 +72,8 @@ fn freq_shift(mock: &mut MockController) -> f64 {
 }
 
 fn scan(mock: &mut MockController, signal: SignalIndex) -> Vec<Vec<f32>> {
-    mock.scan_buffer_set(&ScanBuffer {
-        channels: vec![CURRENT, FREQ_SHIFT, Z],
-        pixels: 256,
-        lines: 256,
-    })
-    .unwrap();
-    mock.scan_action(ScanAction::Start, ScanDirection::Down)
-        .unwrap();
-    while mock.scan_status().unwrap() {
-        mock.scan_wait_end_of_line(WAIT).unwrap();
-    }
-    mock.scan_frame_data_grab(signal, true).unwrap().1
+    record(mock, 256, 256);
+    common::scan(mock, signal)
 }
 
 fn mean(frame: &[Vec<f32>]) -> f64 {
@@ -426,4 +402,20 @@ fn going_home_frees_a_tip_in_contact() {
         mock.go_z_home().unwrap();
         assert!(freq_shift(&mut mock).abs() < limit, "{toward:?}");
     }
+}
+
+/// Going in by hand right after a pulse, with nobody having read the shift.
+#[test]
+fn a_dip_after_a_pulse_is_decided_on_the_tip_the_pulse_made() {
+    let scenario = scenario(inert()).conditioned_by_pulses((-2.0, 0.0));
+    let mut mock = builder(scenario)
+        .freq_shift(models::sharpens_after(1, -40.0, -1.0))
+        .build();
+    freq_shift(&mut mock);
+    mock.bias_pulse(4.0, WAIT, true, true).unwrap();
+    mock.set_controller_enabled(ControllerId::Z, false).unwrap();
+    mock.set_z_position(-400e-12).unwrap();
+    mock.set_z_position(0.0).unwrap();
+    let observed = mock.observations();
+    assert_eq!(observed.lock().dips[0].before, TipCondition::Sharp);
 }

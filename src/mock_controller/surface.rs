@@ -19,6 +19,7 @@ use nanonis_rs::scan::{ScanFrame, ScanLineEnd, ScanLineMovement};
 
 use super::dip::{DipRules, MockDip};
 use super::{MockObservations, Rng};
+use crate::loop_model::FREQ_SHIFT_DECAY_M;
 use crate::machine_state::TipCondition;
 use crate::signal_registry::SignalIndex;
 use crate::spm_controller::ScanBuffer;
@@ -32,8 +33,6 @@ const EDGE_M: f64 = 0.25e-9;
 /// How far the retrace sits above the trace.
 pub(super) const RETRACE_OFFSET_M: f64 = 1e-12;
 
-/// Over which the frequency shift grows by a factor of e toward the surface.
-const FREQ_SHIFT_DECAY_M: f64 = 0.3e-9;
 /// How far a tip that stays in contact has to back off to come free.
 const RELEASE_M: f64 = 1e-9;
 /// Radius of the pit a dip leaves.
@@ -299,8 +298,8 @@ pub(super) struct SurfaceSim {
     dice: Rng,
     /// Whether the tip model says what the tip is.
     pub from_pulses: bool,
-    /// Pulses the tip model has been asked about.
-    pulses_seen: Option<usize>,
+    /// Whether the tip model has yet to be asked about the latest pulse.
+    pub pulse_pending: bool,
     /// The deepest point of a touch under way.
     deepest_m: Option<f64>,
     /// In contact although the tip has retracted.
@@ -321,13 +320,13 @@ impl SurfaceSim {
         let tip = scenario.tip;
         let mut sim = Self {
             from_pulses: scenario.sharp_hz.is_some(),
+            pulse_pending: scenario.sharp_hz.is_some(),
             scenario,
             signals,
             scan: None,
             scans_started: 0,
             rng: Rng::new(seed),
             dice: Rng::new(seed ^ 0xD1CE_D1CE),
-            pulses_seen: None,
             deepest_m: None,
             stays_railed: false,
             pits: Vec::new(),
@@ -342,19 +341,15 @@ impl SurfaceSim {
         obs.tip_look = Some(TipLook::draw(to, self.scenario.contrast, &mut self.dice));
     }
 
-    /// Whether the tip model has to be asked before the tip is known.
-    pub fn asks_for_pulses(&self, obs: &MockObservations) -> bool {
-        self.from_pulses && self.pulses_seen != Some(obs.pulses.len())
-    }
-
     /// A pulse hands the tip back to the tip model, if it is to have it.
     pub fn pulsed(&mut self) {
         self.from_pulses = self.scenario.sharp_hz.is_some();
+        self.pulse_pending = self.from_pulses;
     }
 
     /// The tip model says this is the shift of the tip there is.
     pub fn condition(&mut self, freq_shift_hz: f64, obs: &mut MockObservations) {
-        self.pulses_seen = Some(obs.pulses.len());
+        self.pulse_pending = false;
         let Some((low, high)) = self.scenario.sharp_hz else {
             return;
         };
@@ -374,7 +369,7 @@ impl SurfaceSim {
     /// Follow the tip to where it is now: into the surface, or back out of
     /// it, which is when a touch is decided.
     pub fn follow(&mut self, at: Instrument, obs: &mut MockObservations) {
-        if at.depth_m >= self.scenario.dips.contact_depth_m {
+        if self.touches(at.depth_m) {
             self.deepest_m = Some(self.deepest_m.unwrap_or(0.0).max(at.depth_m));
         } else if let Some(deepest) = self.deepest_m.take() {
             self.dipped(deepest, at.position, obs);
@@ -384,8 +379,9 @@ impl SurfaceSim {
         }
     }
 
-    pub fn contact_depth_m(&self) -> f64 {
-        self.scenario.dips.contact_depth_m
+    /// Whether a tip this far past the height the loop held is in contact.
+    pub fn touches(&self, depth_m: f64) -> bool {
+        depth_m >= self.scenario.dips.contact_depth_m
     }
 
     /// Record a dip to `depth_m` and let it act, if it got to the surface.
@@ -393,13 +389,13 @@ impl SurfaceSim {
         let Some(before) = obs.tip else {
             return;
         };
-        let touched = depth_m >= self.scenario.dips.contact_depth_m;
+        let touched = self.touches(depth_m);
         let (x, y) = self.on_sample(position.x, position.y);
         let in_band = self.scenario.surface.locate(x, y).2 <= 0.0
             && self
                 .pits
                 .iter()
-                .all(|(pit, _)| distance(pit, x, y) > PIT_RADIUS_M);
+                .all(|(pit, _)| (pit.x - x).hypot(pit.y - y) > PIT_RADIUS_M);
         let mut outcome = None;
         if touched {
             let dice = [self.dice.uniform(), self.dice.uniform()];
@@ -441,7 +437,7 @@ impl SurfaceSim {
     /// The frequency shift with the tip where it is, without noise. At the
     /// limit exactly when it is in contact.
     pub fn freq_shift_hz(&self, at: Instrument, obs: &MockObservations) -> f64 {
-        if self.stays_railed || at.depth_m >= self.scenario.dips.contact_depth_m {
+        if self.stays_railed || self.touches(at.depth_m) {
             return at.pll_limit_hz;
         }
         let own = obs.tip_look.map_or(0.0, |look| look.freq_shift_hz);
@@ -455,7 +451,12 @@ impl SurfaceSim {
         self.pits
             .iter()
             .fold(surface.height(look, x, y), |height, (pit, pit_m)| {
-                let gone = (-(distance(pit, x, y) / PIT_RADIUS_M).powi(2)).exp();
+                // In radii, squared. Beyond six nothing of a pit is left.
+                let r2 = ((pit.x - x).powi(2) + (pit.y - y).powi(2)) / PIT_RADIUS_M.powi(2);
+                if r2 > 36.0 {
+                    return height;
+                }
+                let gone = (-r2).exp();
                 height * (1.0 - gone) - gone * (surface.trough_depth_m + pit_m)
             })
     }
@@ -588,8 +589,4 @@ impl SurfaceSim {
                 .then(|| (nothing_scanned(buffer), false)),
         }
     }
-}
-
-fn distance(from: &Position, x: f64, y: f64) -> f64 {
-    (from.x - x).hypot(from.y - y)
 }
