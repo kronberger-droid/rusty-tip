@@ -102,9 +102,14 @@ fn recording(dir: &Path, name: &str, made: Made) -> Recording {
 
 /// A mock scanning what the files cover, pixel for pixel.
 fn mock(scenario: SurfaceScenario) -> MockController {
+    mock_counting(scenario, TowardSurface::Decreasing)
+}
+
+fn mock_counting(scenario: SurfaceScenario, toward: TowardSurface) -> MockController {
     let mut mock = MockController::builder()
         .freq_shift_index(FREQ_SHIFT)
         .surface(Z, scenario)
+        .z_toward_surface(toward)
         .build();
     aim(&mut mock, 0.0, 8e-9, 6e-9);
     record(&mut mock, WIDTH, LINES);
@@ -120,6 +125,12 @@ fn oxygen(recordings: Vec<Recording>) -> SurfaceScenario {
     plain()
         .tip(TipCondition::Oxygen)
         .recorded(TipCondition::Oxygen, recordings)
+}
+
+/// A mock with one O tip recording, `a.sxm`.
+fn replaying(test: &str, toward: TowardSurface) -> MockController {
+    let recordings = vec![recording(&scratch(test), "a.sxm", Made::default())];
+    mock_counting(oxygen(recordings), toward)
 }
 
 /// Height above the first pixel, in units of the 10 pm steps of the files.
@@ -175,8 +186,7 @@ fn a_broken_file_is_an_error() {
 
 #[test]
 fn a_scan_shows_the_recording() {
-    let dir = scratch("a_scan_shows_the_recording");
-    let mut mock = mock(oxygen(vec![recording(&dir, "a.sxm", Made::default())]));
+    let mut mock = replaying("a_scan_shows_the_recording", TowardSurface::Decreasing);
     assert_eq!(steps(&scan(&mut mock, Z)), expected(|l| l, |c| c));
     let shift = mock.scan_frame_data_grab(FREQ_SHIFT, true).unwrap().1;
     assert!((shift[3][2] - -1.5).abs() < 1e-4 && (shift[3][3] - -2.5).abs() < 1e-4);
@@ -187,23 +197,26 @@ fn a_scan_shows_the_recording() {
 /// Live and in a scan the shift is that of the same tip.
 #[test]
 fn the_live_shift_is_the_mean_of_the_recording() {
-    let dir = scratch("the_live_shift_is_the_mean_of_the_recording");
-    let mut mock = mock(oxygen(vec![recording(&dir, "a.sxm", Made::default())]));
+    let mut mock = replaying(
+        "the_live_shift_is_the_mean_of_the_recording",
+        TowardSurface::Decreasing,
+    );
     assert!((mock.read_signal(FREQ_SHIFT, true).unwrap() - -2.0).abs() < 1e-5);
 }
 
 #[test]
 fn a_smaller_scan_zooms_in() {
-    let dir = scratch("a_smaller_scan_zooms_in");
-    let mut mock = mock(oxygen(vec![recording(&dir, "a.sxm", Made::default())]));
+    let mut mock = replaying("a_smaller_scan_zooms_in", TowardSurface::Decreasing);
     aim(&mut mock, 0.0, 4e-9, 6e-9);
     assert_eq!(steps(&scan(&mut mock, Z)), expected(|l| l, |c| 2 + c / 2));
 }
 
 #[test]
 fn past_its_edge_a_recording_goes_on_mirrored() {
-    let dir = scratch("past_its_edge_a_recording_goes_on_mirrored");
-    let mut mock = mock(oxygen(vec![recording(&dir, "a.sxm", Made::default())]));
+    let mut mock = replaying(
+        "past_its_edge_a_recording_goes_on_mirrored",
+        TowardSurface::Decreasing,
+    );
     aim(&mut mock, 8e-9, 8e-9, 6e-9);
     assert_eq!(
         steps(&scan(&mut mock, Z))[0],
@@ -234,15 +247,7 @@ fn a_stopped_recording_is_used_as_far_as_it_goes() {
 
 #[test]
 fn z_counts_the_way_the_mock_does() {
-    let dir = scratch("z_counts_the_way_the_mock_does");
-    let scenario = oxygen(vec![recording(&dir, "a.sxm", Made::default())]);
-    let mut mock = MockController::builder()
-        .freq_shift_index(FREQ_SHIFT)
-        .surface(Z, scenario)
-        .z_toward_surface(TowardSurface::Increasing)
-        .build();
-    aim(&mut mock, 0.0, 8e-9, 6e-9);
-    record(&mut mock, WIDTH, LINES);
+    let mut mock = replaying("z_counts_the_way_the_mock_does", TowardSurface::Increasing);
     assert_eq!(steps(&scan(&mut mock, Z))[0][..3], [0, -1, -2]);
 }
 
@@ -349,6 +354,8 @@ fn a_folder_gives_its_scans_with_the_loop_closed() {
     };
     write_sxm(&dir.join("d.sxm"), &empty);
     std::fs::write(dir.join("notes.txt"), "x").unwrap();
+    let file = read_sxm(dir.join("c.sxm")).unwrap();
+    assert!(Recording::new("c", &file).is_err());
     let names: Vec<_> = Recording::folder(&dir)
         .unwrap()
         .iter()

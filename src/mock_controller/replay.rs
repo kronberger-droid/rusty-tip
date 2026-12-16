@@ -4,6 +4,7 @@
 use std::io;
 use std::path::Path;
 
+use crate::line_reader::finished_rows;
 use crate::sxm::{SxmFile, read_sxm};
 
 /// Trace and retrace of one signal.
@@ -30,44 +31,45 @@ pub struct Recording {
 
 impl Recording {
     /// Take the topography and the frequency shift out of a file. Lines that
-    /// were not scanned to their end are left out.
+    /// were not scanned to their end are left out. An error for a close-up
+    /// with the Z loop open, since its topography shows nothing.
     pub fn new(name: impl Into<String>, file: &SxmFile) -> io::Result<Self> {
         let name = name.into();
         let invalid =
             |what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("{name}: {what}"));
-        let images = |signal: &str| -> io::Result<Images> {
+        if file.feedback_on() == Some(false) {
+            return Err(invalid("was scanned with the Z loop open"));
+        }
+        let images = |signal: &str| {
             let channel = file
                 .channels
                 .iter()
                 .find(|c| c.name.ends_with(signal))
                 .ok_or_else(|| invalid(&format!("does not record {signal}")))?;
-            let forward = channel.forward.clone();
-            let backward = channel.backward.clone().unwrap_or_else(|| forward.clone());
-            Ok([forward, backward])
+            let forward = &channel.forward;
+            Ok::<_, io::Error>([forward, channel.backward.as_ref().unwrap_or(forward)])
         };
-        let mut z_m = images("Z")?;
-        let mut freq_shift_hz = images("Freq._Shift")?;
+        let [z, z_back] = images("Z")?;
+        let [shift, shift_back] = images("Freq._Shift")?;
 
-        let recorded = z_m[0].len();
-        let whole: Vec<bool> = (0..recorded)
-            .map(|line| {
-                z_m.iter()
-                    .chain(&freq_shift_hz)
-                    .all(|image| image[line].iter().all(|v| v.is_finite()))
-            })
-            .collect();
-        for image in z_m.iter_mut().chain(&mut freq_shift_hz) {
-            let mut whole = whole.iter();
-            image.retain(|_| whole.next() == Some(&true));
-        }
-        let kept = z_m[0].len();
+        let finished = finished_rows(&[z, z_back, shift, shift_back]);
+        let kept = finished.iter().filter(|done| **done).count();
         if kept == 0 {
             return Err(invalid("has no finished line"));
         }
+        let keep = |image: &Vec<Vec<f32>>| {
+            let lines = image.iter().zip(&finished);
+            lines
+                .filter(|(_, done)| **done)
+                .map(|(line, _)| line.clone())
+                .collect()
+        };
+        let z_m: Images = [keep(z), keep(z_back)];
+        let freq_shift_hz: Images = [keep(shift), keep(shift_back)];
         Ok(Self {
             size_m: (
                 f64::from(file.frame.width_m),
-                f64::from(file.frame.height_m) * kept as f64 / recorded as f64,
+                f64::from(file.frame.height_m) * kept as f64 / finished.len() as f64,
             ),
             z_mean_m: mean(&z_m[0]),
             freq_shift_mean_hz: mean(&freq_shift_hz[0]),
@@ -77,10 +79,10 @@ impl Recording {
         })
     }
 
-    /// Every `.sxm` in a folder that was scanned with the Z loop closed, by
-    /// name. Close-ups are scanned with it open, where the topography shows
-    /// nothing. Neither are files used without a finished line of both signals,
-    /// which is logged. An error if none is left.
+    /// Every `.sxm` in a folder that [`new`](Self::new) takes, by name. The
+    /// others are logged and left out. An error if none is left.
+    ///
+    /// All of them stay in memory, at about 4 MB for 512 by 512 pixels.
     pub fn folder(folder: impl AsRef<Path>) -> io::Result<Vec<Self>> {
         let folder = folder.as_ref();
         let mut paths = Vec::new();
@@ -96,11 +98,9 @@ impl Recording {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let file = read_sxm(&path)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-            if file.feedback_on() != Some(false) {
-                match Self::new(name, &file) {
-                    Ok(recording) => recordings.push(recording),
-                    Err(e) => log::warn!("not replayed: {e}"),
-                }
+            match Self::new(name, &file) {
+                Ok(recording) => recordings.push(recording),
+                Err(e) => log::warn!("not replayed: {e}"),
             }
         }
         if recordings.is_empty() {
