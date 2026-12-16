@@ -16,6 +16,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
     The classifier names its labels and the channels it needs, so it is not tied to the O tip.
   - `SpmController` gains `z_position`, `set_z_position` (refused while the Z-controller is on) and `pll_limit_hz`, with defaults that report them as unsupported.
 - **Breaking (library):** `SpmError` has a new variant, `Refused`.
+- **The mock can show the tip in its scans.**
+  `MockControllerBuilder::surface` puts a Cu(110) surface with CuOx bands under the tip, and the scan advances by a line with every `scan_wait_end_of_line`.
+  How the bands look depends on whether the tip is clean, carries an O atom or is damaged, and the tip can change in the middle of a scan.
+  Cu and O tips overlap by default, as on real frames; `Contrast::Clear` separates them for tests of a routine.
+  `MockObservations` records what the tip really was, for every line.
+  Without `surface` a frame is the tilted plane it was.
+- **`line_reader`** hands out the lines of a running scan, as a `LineClassifier` takes them.
+  Not tried on an instrument yet.
 
 ### Removed
 
