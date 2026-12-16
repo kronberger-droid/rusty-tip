@@ -113,6 +113,8 @@ pub struct TipPrep<'a> {
     /// Where a new config for the running loop arrives, if anyone can send
     /// one.
     reload: Option<ConfigReload>,
+    /// Pulse at least once, see [`Self::pulse_first`].
+    pulse_first: bool,
 }
 
 /// How a stability check ended. The two that carry on pulsing carry the
@@ -164,12 +166,20 @@ impl<'a> TipPrep<'a> {
             config: Cow::Borrowed(config),
             freq_shift,
             pulse: PulseState::new(&config.pulse_method),
+            pulse_first: false,
             bounds: config.tip_prep.sharp_tip_bounds.into(),
             read_spec: StableReadSpec::from_config(config),
             landing: landing(config, current),
             judge: ShiftJudge::default(),
             reload: None,
         }
+    }
+
+    /// Whether to pulse once even if the tip is sharp after the approach, for
+    /// a sharp tip that did not do what it was for.
+    pub fn pulse_first(mut self, pulse_first: bool) -> Self {
+        self.pulse_first = pulse_first;
+        self
     }
 
     /// Take a new config from `reload` at the top of every cycle. See
@@ -920,7 +930,8 @@ impl Routine for TipPrep<'_> {
         let initial_sharp = self.is_sharp(site);
         log::info!("Initial tip state: {site:?}, sharp={initial_sharp}");
 
-        if initial_sharp {
+        let keep = initial_sharp && !self.pulse_first;
+        if keep {
             log::info!("Tip already sharp after approach - running stability check");
             match self.handle_stability(rt)? {
                 None => return Ok(completed(rt)),
@@ -930,7 +941,7 @@ impl Routine for TipPrep<'_> {
         // The first pulse fires at this site, so it is chosen from this
         // reading like every later one is from the reading before it.
         self.choose_voltage(site);
-        if !initial_sharp {
+        if !keep {
             rt.emit(Event::typed(&PhaseEvent::Pulsing));
         }
 

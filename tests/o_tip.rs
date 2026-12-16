@@ -158,6 +158,15 @@ fn a_tip_the_dip_ruins_goes_back_to_tip_prep() {
     assert!(run.obs.dips.iter().all(|d| d.before == TipCondition::Sharp));
 }
 
+/// The tip is still sharp then, and would come back from tip prep as it was.
+#[test]
+fn a_tip_no_dip_changes_is_pulsed_once_more() {
+    let run = run(inert(), config(), middle(32));
+    assert_eq!(run.rounds(), [PickupEnd::NoChange; 2]);
+    // Two make the tip sharp, and the third is the one for the second round.
+    assert_eq!(run.obs.pulses.len(), 3);
+}
+
 /// Tip prep does nothing for a sample without rows. The scan is put back as
 /// the operator had it, since tip prep uses it in the rounds there can be.
 #[test]
