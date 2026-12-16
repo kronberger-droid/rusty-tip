@@ -11,9 +11,9 @@ use super::{Analyzer, AnalyzerInput, AnalyzerOutput, Result};
 
 /// Detects CuOx reconstruction rows (broad stripes) in STM images of Cu(110).
 ///
-/// Works regardless of tip termination:
-/// - Cu tip: dark featureless bands
-/// - O-terminated tip: textured checkerboard bands
+/// Works regardless of tip termination, and does not tell it:
+/// - Cu tip: dark bands, nearly flat or with lines along the rows
+/// - O-terminated tip: resolved rows, close to the height of the bare Cu
 ///
 /// The algorithm:
 /// 1. Build a score map (local variance + intensity deviation, combined with pixel-wise max)

@@ -14,8 +14,13 @@ A single classifier can also learn both at once.
 Facts the options lean on:
 
 - `CuoxRowDetector` (rusty-tip `src/analyzer/cuox_rows.rs`) finds the bands with either tip.
-  A Cu tip images them dark and featureless, an O tip as a textured checkerboard.
   So the band mask is available before either check runs, and Check A reduces to "what is inside the mask".
+- The known sign of the termination is the profile across the rows, against the bare Cu beside the band ([Conti et al. 2026](https://doi.org/10.1021/acsnano.5c19629), Figure S8).
+  A Cu tip shows a flat, dark trough, an O tip rows whose tops come close to the bare Cu, and a CO tip shows the whole band brighter than the Cu.
+  As a number: the corrugation across the rows over the depth of the troughs, near 0 for a blunt Cu tip and near 1 for an O tip.
+- On the labelled frames that number is higher for O tips, but the sharpest Cu tips reach into their range.
+  Only four Cu frames could be used, so this needs more labels.
+  The corrugation along the rows relative to across them did not separate the two.
 - The added-row phase is periodic with a fixed lattice.
   Unlike CO tips judged on random molecules or defects, every image has a known reference: expected Bragg peak positions and a unit cell that repeats hundreds of times per frame.
 - The same frame was scanned before the dip with the metal tip.
@@ -27,7 +32,8 @@ Facts the options lean on:
   Trained on spliced scans it does: 32 lines after the change it has the new class right 0.66 of the time, against a ceiling of 0.72.
   Splices are not real tip changes; that test is still open.
   Trained only on that one surface.
-- No labelled post-dip CuOx frames exist yet.
+- Labelled post-dip CuOx frames exist, but few from a Cu tip to compare them with.
+  They stay out of this repository.
   No trained O or Cu classifier exists yet (co-tip-net README, open items).
 
 Citations: only items of the Zotero collection "Line-wise tip-state classification" (6ZX5TQQG, 58 items, checked against Zotero on 2026-12-10).
@@ -62,7 +68,7 @@ Effort: S is a day or two on top of existing code, M a week or needs a modest la
 | Line-wise causal model | spm-transformer-rs on the rescan lines, decision per line | lines | labelled CuOx scans with per-line labels | can abort the rescan after a fraction of the lines (0.86 AUROC at 16/128 lines on H:Si) | trained on H:Si only; follows a change mid-scan only when trained on splices (3.12); overkill if a per-line FFT score already works | L | spm-transformer-rs, `src/splice.rs` |
 | One-class / anomaly model | fit only "good O tip" bands (e.g. autoencoder or Gaussian on features), flag outliers | patches or feature vector | good examples only | good examples are what an operator keeps anyway; no need to label every failure kind | does not say what went wrong; threshold choice is arbitrary without some bad examples | M | [none in collection] |
 | Few-shot / embedding similarity | embed band patches, compare to a handful of reference O-tip and Cu-tip embeddings | patches | 1-10 per class | Kolev 2026 adapts a classifier to an unseen surface from one labelled example; matches the data we will have first | embedding must come from somewhere (pretrained on unrelated images, or self-supervised, He 2021) | M | co-tip-net conv layers as an embedding |
-| Simulated training data | lattice model convolved with Cu-like (blurred, featureless) and O-like (sharp, contrast-inverting) tips, plus noise and artefacts | synthetic images | free | exact labels; covers rare failures | STM contrast with an O tip is electronic, not geometric; the sim-to-real gap is open (Villarrubia 1997 is geometric only); Kolev 2025, Zhao 2026, Kocur 2023, Millan-Solsona 2026, Tobin 2017 as precedents | M-L | none |
+| Simulated training data | lattice model convolved with Cu-like (blurred, nearly flat bands) and O-like (sharp, contrast-inverting) tips, plus noise and artefacts | synthetic images | free | exact labels; covers rare failures | STM contrast with an O tip is electronic, not geometric; the sim-to-real gap is open (Villarrubia 1997 is geometric only); Kolev 2025, Zhao 2026, Kocur 2023, Millan-Solsona 2026, Tobin 2017 as precedents | M-L | none |
 | Human in the loop | operator confirms the verdict in the GUI or log; every confirmation becomes a label | full image | operator time | safe from day one; builds the dataset the learned options need | slows unattended runs; labels drift between operators | S | event log, control server |
 
 ## 2. Check B: shape
@@ -120,11 +126,12 @@ Recommended first pipeline for Check A:
 3. Decide on the after/before ratio of these two scores, with a Δf step logged alongside but not yet used in the decision.
 4. Log the frame pair and scores, and ask the operator to confirm in the early runs.
 
-Reasons: the documented signal is texture appears where there was none, which is exactly a before/after variance and Fourier-peak ratio.
+Reasons: a pickup should change the texture inside the bands, which a before/after ratio of variance and Fourier peaks measures.
+Some Cu tips resolve the rows already, so the ratio has to be tried on real before/after pairs before a routine decides by it.
 The lattice is known, so the FFT score has a fixed reference and needs no training.
 The ratio cancels band layout, bias and setpoint.
 Everything except the FFT already exists in cuox_rows.
-A CNN is premature with zero labelled frames.
+A CNN is premature with so few labelled Cu frames.
 
 Recommended first pipeline for Check B:
 
