@@ -23,11 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   Each contact is logged as `tip_prep/contact`.
   Tested on the mock only: `PLL.FreqRangeGet` has not been checked to be the limit to either side.
 - **The mock's Z loop opens on a withdraw and on going home**, and `go_z_home` moves the tip by what `set_z_home` set.
-- **A time limit for a whole run.**
-  `ShutdownFlag::with_deadline` returns a flag that also stops when the time is up, and shares stop requests with the one it was made from.
-  Handed to several routines in turn it bounds them together, where `max_duration_secs` bounds only tip prep.
-  It is seen wherever a stop request is, also in the middle of a cycle, and the routine ends as `Outcome::TimedOut`.
-- **Breaking (library):** `SpmError` has two new variants, `Refused` and `RunLimit`.
+- **Breaking (library):** `SpmError` has a new variant, `Refused`.
 
 ### Removed
 

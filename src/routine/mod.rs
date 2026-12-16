@@ -94,7 +94,7 @@ pub enum Outcome {
     StoppedByUser,
     /// The cycle budget ran out first.
     CycleLimit(usize),
-    /// The time budget ran out first, the routine's own or the run's.
+    /// The time budget ran out first.
     TimedOut(Duration),
 }
 
@@ -194,16 +194,6 @@ impl Default for RunSetup {
 }
 
 impl Outcome {
-    /// The ending behind an error of [`ShutdownFlag::check`], and `None` for
-    /// any other error.
-    pub(crate) fn of_stop(error: &SpmError) -> Option<Self> {
-        match error {
-            SpmError::ShutdownRequested => Some(Self::StoppedByUser),
-            SpmError::RunLimit(limit) => Some(Self::TimedOut(*limit)),
-            _ => None,
-        }
-    }
-
     /// The outcome as the log spells it (`completed`, `stopped_by_user`,
     /// `cycle_limit`, `timed_out`), with the detail a budget outcome carries.
     pub fn log_name(&self) -> (&'static str, Option<String>) {
@@ -228,8 +218,7 @@ pub trait Routine {
     ///
     /// Return `Err(SpmError::ShutdownRequested)` freely from anywhere inside
     /// (it is what `rt.settle` and `rt.check_shutdown` produce); the harness
-    /// converts it to `Ok(Outcome::StoppedByUser)`, and `SpmError::RunLimit`,
-    /// from the same two, to `Ok(Outcome::TimedOut)`.
+    /// converts it to `Ok(Outcome::StoppedByUser)`.
     fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError>;
 
     /// What the harness sets on the controller before `run`, and restores
@@ -253,8 +242,7 @@ pub trait Routine {
 /// [`ExitPolicy`] says (best effort, logged on failure), dumps the stream
 /// buffer into the log, restores safe-tip and calls `teardown()`, so an
 /// error mid-routine never leaves the tip engaged on the surface. A shutdown
-/// request surfaces as `Ok(Outcome::StoppedByUser)`, never as an error, and
-/// a time limit on `shutdown` as `Ok(Outcome::TimedOut)`.
+/// request surfaces as `Ok(Outcome::StoppedByUser)`, never as an error.
 ///
 /// "Regardless" includes panics: the routine runs inside
 /// [`catch_unwind`](panic::catch_unwind), so a panicking routine is cleaned
@@ -352,8 +340,8 @@ pub fn run_routine(
     log::info!("Cleanup complete");
 
     let caught = caught.map(|r| match r {
-        Err(e) => Outcome::of_stop(&e).ok_or(e),
-        ok => ok,
+        Err(SpmError::ShutdownRequested) => Ok(Outcome::StoppedByUser),
+        other => other,
     });
     let (outcome, detail) = match &caught {
         Ok(Ok(outcome)) => outcome.log_name(),

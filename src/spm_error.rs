@@ -30,10 +30,6 @@ pub enum SpmError {
     /// Clean shutdown requested by user (e.g. Ctrl+C)
     #[error("Shutdown requested by user")]
     ShutdownRequested,
-    /// The time limit of the whole run ran out, see
-    /// [`ShutdownFlag::with_deadline`](crate::shutdown::ShutdownFlag::with_deadline)
-    #[error("The run's time limit of {0:?} ran out")]
-    RunLimit(std::time::Duration),
 }
 
 impl SpmError {

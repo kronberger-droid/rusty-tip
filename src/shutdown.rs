@@ -15,20 +15,9 @@ use crate::spm_error::SpmError;
 /// Backed by a condition variable rather than a bare `AtomicBool`, so a
 /// shutdown request wakes sleeping waiters immediately instead of being
 /// noticed at the next poll interval.
-///
-/// A flag can also carry a time limit, see [`with_deadline`](Self::with_deadline).
-/// Everything that stops for a request stops for the limit too.
 #[derive(Debug, Clone)]
 pub struct ShutdownFlag {
     inner: Arc<Inner>,
-    limit: Option<Limit>,
-}
-
-/// A time limit, and when it runs out.
-#[derive(Debug, Clone, Copy)]
-struct Limit {
-    ends: Instant,
-    length: Duration,
 }
 
 #[derive(Debug)]
@@ -68,29 +57,7 @@ impl ShutdownFlag {
                 requested: Mutex::new(false),
                 cvar: Condvar::new(),
             }),
-            limit: None,
         }
-    }
-
-    /// This flag with a time limit from now on: the limit of a whole run,
-    /// shared by every routine it is handed to, where a routine's own budget
-    /// covers only that routine. Requests are shared with the flag it was
-    /// made from, which keeps its own limit. Of two limits the earlier holds.
-    pub fn with_deadline(&self, length: Duration) -> Self {
-        let new = Instant::now()
-            .checked_add(length)
-            .map(|ends| Limit { ends, length });
-        Self {
-            inner: self.inner.clone(),
-            limit: self.limit.into_iter().chain(new).min_by_key(|l| l.ends),
-        }
-    }
-
-    /// The time limit, once it has run out.
-    fn expired(&self) -> Option<Duration> {
-        self.limit
-            .filter(|limit| Instant::now() >= limit.ends)
-            .map(|limit| limit.length)
     }
 
     /// Request shutdown and wake every thread blocked in `wait_timeout`.
@@ -99,28 +66,25 @@ impl ShutdownFlag {
         self.inner.cvar.notify_all();
     }
 
-    /// Whether to stop, for a request or the time limit. [`check`](Self::check)
-    /// tells the two apart.
+    /// Check if shutdown has been requested.
     pub fn is_requested(&self) -> bool {
-        *self.inner.requested.lock() || self.expired().is_some()
+        *self.inner.requested.lock()
     }
 
-    /// Wait for `ms` milliseconds, waking early to stop, with the errors of
-    /// [`check`](Self::check).
+    /// Wait for `ms` milliseconds, waking early on a shutdown request, which
+    /// surfaces as `Err(SpmError::ShutdownRequested)`.
     pub fn settle(&self, ms: u64) -> Result<(), SpmError> {
-        self.wait_timeout(Duration::from_millis(ms));
-        self.check()
+        match self.wait_timeout(Duration::from_millis(ms)) {
+            true => Err(SpmError::ShutdownRequested),
+            false => Ok(()),
+        }
     }
 
-    /// `Err(SpmError::ShutdownRequested)` if a stop was requested,
-    /// `Err(SpmError::RunLimit)` if the time limit has run out.
+    /// `Err(SpmError::ShutdownRequested)` if a stop was requested.
     pub fn check(&self) -> Result<(), SpmError> {
-        if *self.inner.requested.lock() {
-            return Err(SpmError::ShutdownRequested);
-        }
-        match self.expired() {
-            Some(length) => Err(SpmError::RunLimit(length)),
-            None => Ok(()),
+        match self.is_requested() {
+            true => Err(SpmError::ShutdownRequested),
+            false => Ok(()),
         }
     }
 
@@ -129,17 +93,13 @@ impl ShutdownFlag {
         *self.inner.requested.lock() = false;
     }
 
-    /// Block for up to `timeout`, returning early if shutdown is requested or
-    /// the time limit runs out.
+    /// Block for up to `timeout`, returning early if shutdown is requested.
     ///
-    /// Returns `true` if the run is to stop (immediately if it already
+    /// Returns `true` if shutdown was requested (immediately if it already
     /// was), `false` if the full timeout elapsed. This is the interruptible
     /// replacement for `std::thread::sleep` in routine code.
     pub fn wait_timeout(&self, timeout: Duration) -> bool {
-        let mut deadline = Instant::now() + timeout;
-        if let Some(limit) = self.limit {
-            deadline = deadline.min(limit.ends);
-        }
+        let deadline = Instant::now() + timeout;
         let mut requested = self.inner.requested.lock();
         while !*requested {
             if self
@@ -148,7 +108,7 @@ impl ShutdownFlag {
                 .wait_until(&mut requested, deadline)
                 .timed_out()
             {
-                return *requested || self.expired().is_some();
+                return *requested;
             }
         }
         true

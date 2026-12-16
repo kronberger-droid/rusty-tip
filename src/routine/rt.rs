@@ -282,8 +282,8 @@ impl Cycles {
         if self.ending.is_some() {
             return None;
         }
-        if let Err(stop) = self.shutdown.check() {
-            self.ending = Outcome::of_stop(&stop);
+        if self.shutdown.is_requested() {
+            self.ending = Some(Outcome::StoppedByUser);
             return None;
         }
         if let Some(max) = self.max_duration
