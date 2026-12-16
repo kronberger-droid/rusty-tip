@@ -5,7 +5,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{CURRENT, FREQ_SHIFT, WAIT, Z, plain, record};
+use common::{CURRENT, FREQ_SHIFT, WAIT, Z, inert, plain, record};
 use nanonis_rs::motor::MotorDisplacement;
 use rusty_tip::controllers::ControllerId;
 use rusty_tip::machine_state::{TipCondition, TowardSurface};
@@ -17,18 +17,6 @@ use rusty_tip::{MotorDirection, Position, ScanFrame, SignalIndex, TipShaperConfi
 
 /// On the bare Cu between two bands.
 const BARE: Position = Position { x: 4.5e-9, y: 0.0 };
-
-/// A dip changes nothing unless a test says so.
-fn inert() -> DipRules {
-    DipRules {
-        pickup: DipOdds::always(0.0),
-        damage: DipOdds::always(0.0),
-        new_apex: 0.0,
-        lose_oxygen: 0.0,
-        stays_railed: 0.0,
-        ..DipRules::default()
-    }
-}
 
 fn scenario(dips: DipRules) -> SurfaceScenario {
     plain().dips(dips)

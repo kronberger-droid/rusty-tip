@@ -166,6 +166,10 @@ fn run() -> Result<(), RunError> {
             error!("Max duration ({:.0}s) exceeded", d.as_secs_f64());
             Err(RunError::Incomplete)
         }
+        Ok(Outcome::NotReached(reason)) => {
+            error!("Tip preparation ended: {reason}");
+            Err(RunError::Incomplete)
+        }
         Err(e) => {
             error!("Tip preparation failed: {}", e);
             Err(RunError::Fatal(Box::new(e)))

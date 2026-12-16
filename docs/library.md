@@ -35,6 +35,7 @@ let outcome = run_tip_prep(
 ```
 
 `run_tip_prep` owns the run (prepare/teardown, Z home and safe-tip, withdraw and coarse retract on exit) and returns an `Outcome` — `Completed`, `StoppedByUser`, `CycleLimit`, or `TimedOut`.
+Other routines can also end with `NotReached` and a reason.
 A shutdown request is an expected ending, never an error.
 It consumes the controller, and dropping it is what stops the data stream; to run tip prep as one of several routines on one connection, build a `TipPrep` and call `run_routine` with a borrowed controller, or use a `Session` (below).
 

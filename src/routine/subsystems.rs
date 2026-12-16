@@ -9,8 +9,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use nanonis_rs::scan::{ScanConfig, ScanLineEnd, ScanProps, ScanPropsBuilder};
+use nanonis_rs::Position;
+use nanonis_rs::scan::{ScanConfig, ScanFrame, ScanLineEnd, ScanProps, ScanPropsBuilder};
 
+use crate::config::AppConfig;
 use crate::event::Event;
 use crate::multi_pass::MultiPassConfig;
 use crate::spm_controller::{DriftComp, ScanBuffer, SpmController};
@@ -22,8 +24,10 @@ use crate::action::bias::{BiasPulse, ReadBias, SetBias};
 use crate::action::drift::{CompensateDrift, DriftCompensation, DriftEstimate, MeasureZDrift};
 use crate::action::motor::{MoveMotor3D, Reposition};
 use crate::action::multi_pass::{ActivateMultiPass, ApplyMultiPass, LoadMultiPass, SaveMultiPass};
+use crate::action::position::SetPosition;
 use crate::action::scan::{ScanActionParam, ScanControl, ScanDirectionParam};
 use crate::action::signals::{ReadSignal, ReadStableSignal, StableRead};
+use crate::action::tip_shaper::{TipShape, TipShaperParams};
 pub use crate::action::z_controller::LandingGate;
 use crate::action::z_controller::{
     AutoApproach, CalibratedApproach, SetZSetpoint, Withdraw, ZHome as GoHome,
@@ -172,6 +176,21 @@ pub struct StableReadSpec {
     /// A batch's length in time, ms, overriding `num_samples`; see
     /// [`ReadStableSignal::duration_ms`].
     pub duration_ms: Option<u64>,
+}
+
+impl StableReadSpec {
+    /// The gate a config asks for.
+    pub fn from_config(config: &AppConfig) -> Self {
+        let stability = &config.tip_prep.signal_stability;
+        Self {
+            num_samples: config.data_acquisition.stable_signal_samples,
+            max_std_dev: stability.max_std_dev_hz,
+            max_slope: stability.max_slope_hz_per_s,
+            max_retries: stability.read_retry_count as usize,
+            sample_rate_hz: config.data_acquisition.sample_rate as f64,
+            duration_ms: Some(stability.data_collection_duration_ms),
+        }
+    }
 }
 
 /// Signal reading, from [`Rt::signals`].
@@ -351,6 +370,90 @@ impl Scan<'_, '_> {
         )
     }
 
+    /// Set the recorded signals and the frame resolution.
+    pub fn set_buffer(&mut self, buffer: &ScanBuffer) -> Result<()> {
+        self.rt.logged(
+            "scan_buffer_set",
+            serde_json::json!({
+                "channels": buffer.channels.iter().map(|c| c.0).collect::<Vec<_>>(),
+                "pixels": buffer.pixels,
+                "lines": buffer.lines,
+            }),
+            |c| c.scan_buffer_set(buffer),
+        )
+    }
+
+    /// Where the scan frame sits.
+    pub fn frame(&mut self) -> Result<ScanFrame> {
+        self.rt.controller().scan_frame_get()
+    }
+
+    /// Place the scan frame.
+    pub fn set_frame(&mut self, frame: ScanFrame) -> Result<()> {
+        self.rt.logged(
+            "scan_frame_set",
+            serde_json::json!({
+                "x_m": frame.center.x,
+                "y_m": frame.center.y,
+                "width_m": frame.width_m,
+                "height_m": frame.height_m,
+                "angle_deg": frame.angle_deg,
+            }),
+            |c| c.scan_frame_set(frame),
+        )
+    }
+
+    /// The pixels of a recorded signal, line by line, trace or retrace. Not
+    /// logged, since Nanonis saves the frame.
+    pub fn grab(&mut self, signal: SignalIndex, forward: bool) -> Result<Vec<Vec<f32>>> {
+        let (_, pixels, _) = self.rt.controller().scan_frame_data_grab(signal, forward)?;
+        Ok(pixels)
+    }
+
+    /// Wait for a scan just started to show as running, 5 seconds at most.
+    pub fn wait_until_started(&mut self) -> Result<()> {
+        for _ in 0..50 {
+            if self.status()? {
+                return Ok(());
+            }
+            self.rt.settle(100)?;
+        }
+        Err(SpmError::Timeout(
+            "scan failed to start within 5 seconds".into(),
+        ))
+    }
+
+    /// Scan the frame once, start to end. Whatever ends the wait early, a
+    /// stop request included, also stops the scan, and the scan properties
+    /// are put back.
+    pub fn run_once(&mut self, direction: ScanDirectionParam) -> Result<()> {
+        let props = self.props_get()?;
+        self.props_set(
+            ScanPropsBuilder::new()
+                .continuous_scan(false)
+                .bouncy_scan(false),
+        )?;
+        self.rt.guarded(
+            |rt| {
+                let mut scan = rt.scan()?;
+                scan.start(direction)?;
+                scan.wait_until_started()?;
+                while scan.status()? {
+                    scan.rt.check_shutdown()?;
+                    scan.wait_end_of_line(Duration::from_secs(1))?;
+                }
+                Ok(())
+            },
+            |rt| {
+                let mut scan = rt.scan()?;
+                if scan.status()? {
+                    scan.stop()?;
+                }
+                scan.props_set(props.to_builder())
+            },
+        )
+    }
+
     /// Block until the scan finishes a line, or until `timeout` elapses.
     ///
     /// Check `timed_out` on the result before trusting the rest: a timeout
@@ -376,6 +479,68 @@ impl Scan<'_, '_> {
             }),
             |c| c.scan_speed_set(config),
         )
+    }
+}
+
+// ============================================================================
+// Tip
+// ============================================================================
+
+/// A dip: away from the surface, then past the height the loop held.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DipSpec {
+    /// How far past the height the loop held, toward the surface.
+    pub depth_m: f64,
+    /// How far the tip backs off before it plunges.
+    pub retract_m: f64,
+    /// Held throughout.
+    pub bias_v: f64,
+    /// Time for each of the two ramps.
+    pub ramp_ms: u64,
+}
+
+/// Moving the tip over the surface and shaping it, from [`Rt::tip`].
+pub struct Tip<'r, 'a> {
+    pub(crate) rt: &'r mut Rt<'a>,
+}
+
+impl Tip<'_, '_> {
+    /// Move the tip to a place under the scanner, and wait until it is there.
+    pub fn move_to(&mut self, to: Position) -> Result<()> {
+        self.rt.exec(&SetPosition {
+            x: to.x,
+            y: to.y,
+            wait: true,
+        })?;
+        Ok(())
+    }
+
+    /// Dip into the surface, and let the loop take over again.
+    pub fn dip(&mut self, dip: &DipSpec) -> Result<()> {
+        // How much Z rises for a step toward the surface.
+        let nearer = self.rt.controller().toward().nearer_by(1.0);
+        self.shape(TipShaperParams {
+            switch_off_delay_ms: 0,
+            change_bias: true,
+            bias_v: dip.bias_v,
+            bias_lift_v: dip.bias_v,
+            bias_settling_time_ms: 0,
+            tip_lift_m: -nearer * dip.retract_m,
+            lift_time_1_ms: dip.ramp_ms,
+            lift_height_m: nearer * (dip.retract_m + dip.depth_m),
+            lift_time_2_ms: dip.ramp_ms,
+            end_wait_time_ms: 0,
+            restore_feedback: true,
+        })
+    }
+
+    /// Run the Tip Shaper, and wait until it is done.
+    pub fn shape(&mut self, config: TipShaperParams) -> Result<()> {
+        self.rt.exec(&TipShape {
+            config,
+            ..TipShape::default()
+        })?;
+        Ok(())
     }
 }
 
