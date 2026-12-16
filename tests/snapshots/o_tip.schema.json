@@ -2,62 +2,6 @@
   "tool": "o_tip",
   "kinds": [
     {
-      "kind": "o_tip/round",
-      "schema": {
-        "$defs": {
-          "PickupEnd": {
-            "description": "How a pickup ends.",
-            "oneOf": [
-              {
-                "const": "passed",
-                "description": "A dip changed the tip, and it is still good enough to scan with.",
-                "type": "string"
-              },
-              {
-                "const": "contact",
-                "description": "In contact, which only tip prep gets out of.",
-                "type": "string"
-              },
-              {
-                "const": "out_of_range",
-                "description": "A dip changed the tip to one out of range.",
-                "type": "string"
-              },
-              {
-                "const": "no_change",
-                "description": "No dip changed the tip, at any spot and depth.",
-                "type": "string"
-              },
-              {
-                "const": "no_bands",
-                "description": "No band in any area.",
-                "type": "string"
-              }
-            ]
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "One round is over: tip prep made the tip sharp, and this came of the\npickup.",
-        "properties": {
-          "pickup": {
-            "$ref": "#/$defs/PickupEnd"
-          },
-          "round": {
-            "description": "Counted from 1.",
-            "format": "uint",
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "round",
-          "pickup"
-        ],
-        "title": "RoundEvent",
-        "type": "object"
-      }
-    },
-    {
       "kind": "tip_prep/cycle",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -65,14 +65,9 @@ fn run(args: &Args) -> Result<Outcome, Box<dyn std::error::Error>> {
     let mut session = Session::new(log_dir);
     session.connect(&Backend::Nanonis(NanonisBackend::from_config(&config.app)))?;
 
-    let shutdown = ShutdownFlag::new();
-    let stop = shutdown.clone();
-    ctrlc::set_handler(move || {
-        info!("Ctrl+C: stopping and withdrawing the tip");
-        stop.request();
-    })?;
+    let shutdown = ShutdownFlag::on_ctrl_c();
 
-    println!("\nPress Enter to start (or Ctrl+C to cancel)...");
+    println!("\nPress Enter to start (or Ctrl+C twice to cancel)...");
     io::stdin().read_line(&mut String::new())?;
 
     let mut job = OTipJob::new(config);

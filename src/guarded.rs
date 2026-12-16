@@ -31,8 +31,8 @@ use crate::config::{ContactSignal, SafetyConfig};
 use crate::controllers::{ControllerId, ControllerParams, ControllerReading};
 use crate::limits::Limits;
 use crate::machine_state::{
-    Command, Contact, Engagement, Facts, MachineState, Requirement, RuleSet, TipCondition,
-    TowardSurface, railed, require_pll_loops,
+    Command, Contact, Engagement, Facts, Feedback, MachineState, Requirement, RuleSet,
+    TipCondition, TowardSurface, railed, require_pll_loops,
 };
 use crate::rules;
 use crate::signal_registry::SignalIndex;
@@ -385,10 +385,18 @@ impl GuardedController {
     }
 
     /// Whether `command` stays inside the [`Limits`], without a look at the
-    /// machine.
+    /// machine. A dip is taken to start from where the loop holds the tip.
     pub fn within_limits(&self, command: Command) -> Result<()> {
-        let limits = RuleSet::new(vec![Box::new(self.limits.clone())]);
-        Ok(limits.check(&command, &self.state)?)
+        let limits = RuleSet::new(vec![
+            Box::new(self.limits.clone()),
+            Box::new(rules::DipLimit {
+                max_m: self.limits.max_dip_m,
+                toward: self.toward(),
+            }),
+        ]);
+        let mut state = self.state.clone();
+        state.feedback = Some(Feedback::On);
+        Ok(limits.check(&command, &state)?)
     }
 
     /// A coarse step, done or failed halfway. Withdrawn is the one place it

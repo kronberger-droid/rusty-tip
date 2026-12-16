@@ -11,10 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`o-tip`, a new binary: one tip, unattended.**
   It runs tip prep until the tip is sharp and then the pickup, and goes back to tip prep whenever the pickup says the tip needs it.
   It ends with the first tip that passes, when no CuOx band is found, when tip prep gives up, after `max_rounds`, or after `max_duration_secs` for the whole job.
-  The config is a tip-prep config with the tables `[pickup]` and `[o_tip]`, see `configs/o_tip.toml`; a limits file that does not allow the deepest dip is refused before the first pulse.
+  The config is a tip-prep config with the tables `[pickup]` and `[o_tip]`, see `configs/o_tip.toml`; limits that do not allow what the pickup is set to do end the job before the first pulse.
   Tested on the mock only.
   In the library it is `o_tip::OTipJob`.
-- `routine::run_part` runs one of several routines of a job: it writes `routine/finished`, and leaves `run_finished` to the job.
+- `routine::run_part` runs one of several routines of a job, and `GuardedController::within_limits` judges the depth of a dip too.
 - **The pickup routine, up to the scan after the dip.**
   `pickup::Pickup` dips a sharp tip into a band of CuOx rows until its frequency shift changes, deeper with every miss and then at the next spot, and checks on a scan that the mean shift is still in range.
   `Pickup::end` says how it ended and whether tip prep has to run next; the log has every state and dip.
