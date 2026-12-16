@@ -264,6 +264,21 @@ pub trait SpmController: Send {
     fn set_z_home(&mut self, mode: ZHomeMode, position: f64) -> Result<()>;
     /// Move the tip to the configured z-home position.
     fn go_z_home(&mut self) -> Result<()>;
+    /// The tip's Z, with the loop on or off. Whether it grows toward the
+    /// surface or away from it depends on the instrument.
+    fn z_position(&mut self) -> Result<f64> {
+        Err(SpmError::Unsupported(
+            "this controller cannot report the Z position".into(),
+        ))
+    }
+    /// Move the tip to `z_m` at once. Only with the loop off: an
+    /// implementation refuses while it is closed, since the loop would
+    /// pull the tip back.
+    fn set_z_position(&mut self, _z_m: f64) -> Result<()> {
+        Err(SpmError::Unsupported(
+            "this controller cannot place the tip in Z".into(),
+        ))
+    }
     /// Query the current z-controller status.
     fn z_controller_status(&mut self) -> Result<ZControllerStatus>;
 
@@ -436,6 +451,12 @@ pub trait SpmController: Send {
 
     // -- PLL --
     fn pll_center_freq_shift(&mut self) -> Result<()>;
+    /// The largest frequency shift the PLL can follow to either side, in Hz.
+    fn pll_limit_hz(&mut self) -> Result<f64> {
+        Err(SpmError::Unsupported(
+            "this controller cannot report the PLL's range".into(),
+        ))
+    }
 
     // -- Safe Tip --
     fn safe_tip_configure(
