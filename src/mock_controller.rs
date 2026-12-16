@@ -1174,7 +1174,7 @@ impl SpmController for MockController {
         if (displacement.x, displacement.y) != (0, 0)
             && let Some(sim) = &mut self.surface
         {
-            sim.new_area(&mut self.obs.lock());
+            sim.new_area(&mut obs);
         }
         Ok(())
     }
