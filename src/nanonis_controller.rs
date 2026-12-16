@@ -923,6 +923,22 @@ impl SpmController for NanonisController {
         Ok(self.client.z_ctrl_home()?)
     }
 
+    fn z_position(&mut self) -> Result<f64> {
+        Ok(f64::from(self.client.z_ctrl_z_pos_get()?))
+    }
+
+    fn set_z_position(&mut self, z_m: f64) -> Result<()> {
+        let z = validate_f32(z_m, "Z position")?;
+        let status = self.client.z_ctrl_status_get()?;
+        if status != ZControllerStatus::Off {
+            return Err(SpmError::Workflow(format!(
+                "the tip can only be placed in Z with the Z-controller off; it is {}",
+                z_status_word(status)
+            )));
+        }
+        Ok(self.client.z_ctrl_z_pos_set(z)?)
+    }
+
     fn z_controller_status(&mut self) -> Result<ZControllerStatus> {
         Ok(self.client.z_ctrl_status_get()?)
     }
@@ -1314,6 +1330,12 @@ impl SpmController for NanonisController {
     fn pll_center_freq_shift(&mut self) -> Result<()> {
         // Modulator index 1 is the standard PLL modulator
         Ok(self.client.pll_freq_shift_auto_center(1)?)
+    }
+
+    /// `PLL.FreqRangeGet`, taken as the range to either side of the centre.
+    /// Not checked against an instrument yet.
+    fn pll_limit_hz(&mut self) -> Result<f64> {
+        Ok(f64::from(self.client.pll_freq_range_get(1)?))
     }
 
     // -- Safe Tip --

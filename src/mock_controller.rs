@@ -192,6 +192,9 @@ pub struct MockObservations {
     /// Whether the Z controller reports itself on. Tests that care about the
     /// feedback loop being closed flip this.
     pub z_controller_on: bool,
+    /// Where `set_z_position` last put the tip, m. With a loop model the
+    /// model holds the position instead.
+    pub z_position_m: f64,
     /// Whether the Z controller reports safe-tip protection as having fired.
     /// Takes precedence over `z_controller_on`, as it does on the machine:
     /// a tripped safe-tip has already switched the controller off.
@@ -231,6 +234,7 @@ impl Default for MockObservations {
             multi_pass_loaded: Vec::new(),
             multi_pass_active: None,
             z_controller_on: true,
+            z_position_m: 0.0,
             safe_tip_tripped: false,
             drift_comp: DriftComp {
                 enabled: false,
@@ -860,6 +864,29 @@ impl SpmController for MockController {
         Ok(())
     }
 
+    fn z_position(&mut self) -> Result<f64> {
+        self.enter("z_position")?;
+        Ok(match &self.loop_sim {
+            Some(sim) => sim.model.z_m,
+            None => self.obs.lock().z_position_m,
+        })
+    }
+
+    fn set_z_position(&mut self, z_m: f64) -> Result<()> {
+        self.enter("set_z_position")?;
+        let mut obs = self.obs.lock();
+        if obs.z_controller_on && !obs.safe_tip_tripped {
+            return Err(SpmError::Workflow(
+                "the tip can only be placed in Z with the Z-controller off; it is on".into(),
+            ));
+        }
+        obs.z_position_m = z_m;
+        if let Some(sim) = &mut self.loop_sim {
+            sim.model.place(z_m);
+        }
+        Ok(())
+    }
+
     fn z_controller_status(&mut self) -> Result<ZControllerStatus> {
         self.enter("z_controller_status")?;
         let obs = self.obs.lock();
@@ -1185,6 +1212,11 @@ impl SpmController for MockController {
     fn pll_center_freq_shift(&mut self) -> Result<()> {
         self.enter("pll_center_freq_shift")?;
         Ok(())
+    }
+
+    fn pll_limit_hz(&mut self) -> Result<f64> {
+        self.enter("pll_limit_hz")?;
+        Ok(self.df_rail_hz.unwrap_or(MOCK_PLL_LIMIT_HZ))
     }
 
     // -- Safe Tip --
@@ -1749,6 +1781,8 @@ fn mock_controllers() -> BTreeMap<ControllerId, MockLoop> {
 /// Where the loop model parks the tip on a withdraw and starts it after an
 /// approach: a micron out, and half a nanometre in.
 const WITHDRAWN_Z_M: f64 = 1e-6;
+/// The limit the mock reports without [`MockControllerBuilder::pll_rail`].
+const MOCK_PLL_LIMIT_HZ: f64 = 100.0;
 const APPROACHED_Z_M: f64 = 0.5e-9;
 
 /// The Z-controllers the mock says Nanonis has defined: the list from a

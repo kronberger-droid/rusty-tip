@@ -24,6 +24,9 @@ pub enum SpmError {
     /// Operation not supported by the current controller
     #[error("Unsupported: {0}")]
     Unsupported(String),
+    /// A rule refused the command; nothing was sent
+    #[error("{0}")]
+    Refused(#[from] crate::machine_state::Refusal),
     /// Clean shutdown requested by user (e.g. Ctrl+C)
     #[error("Shutdown requested by user")]
     ShutdownRequested,

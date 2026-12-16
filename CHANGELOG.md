@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Shared types for the tip-safety rules and the O-tip routine.**
+  Nothing uses them yet, so no routine behaves differently.
+  - `machine_state` holds `MachineState` (the Z loop and what it regulates on, bias, scan, PLL, Z, contact, tip), `Command` and `Rule` for refusing an operation before it is sent, and `Requirement` for what a routine needs to start.
+    An unknown fact counts as unsafe.
+  - `line_classifier` holds `LineClassifier`, which scores the tip after every scan line and remembers the lines before a dip, and a `ScriptedClassifier` for tests.
+    The classifier names its labels and the channels it needs, so it is not tied to the O tip.
+  - `SpmController` gains `z_position`, `set_z_position` (refused while the Z-controller is on) and `pll_limit_hz`, with defaults that report them as unsupported.
+- **Breaking (library):** `SpmError` has a new variant, `Refused`.
+
 ### Removed
 
 - **Breaking (library):** the `DataStore` and the `RunAnalyzer` action are gone, and `ActionContext` no longer has a `store` field.
