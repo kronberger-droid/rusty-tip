@@ -270,7 +270,7 @@ pub fn run_routine(
     let started = Instant::now();
     controller.prepare()?;
 
-    controller.enforce(true);
+    let enforced_before = controller.enforce(true);
     let setup = routine.run_setup();
     let mut rt = Rt::new(&mut *controller, events, shutdown);
     let mut safe_tip_before = None;
@@ -278,7 +278,7 @@ pub fn run_routine(
         // The run never started: put back what was touched and report.
         log::error!("Run setup failed: {e}");
         restore_safe_tip(&mut rt, safe_tip_before.take());
-        controller.enforce(false);
+        controller.enforce(enforced_before);
         controller.teardown();
         events.emit(Event::run_finished(
             "error",
@@ -353,7 +353,7 @@ pub fn run_routine(
         events.emit(Event::typed(&StreamDumpEvent { stream }));
     }
     restore_safe_tip(&mut rt, safe_tip_before.take());
-    controller.enforce(false);
+    controller.enforce(enforced_before);
     controller.teardown();
     log::info!("Cleanup complete");
 

@@ -25,6 +25,7 @@ use rusty_tip::session::{
     Backend, ConnState, NanonisBackend, PresetLoad, SessionStatus, SessionUpdate,
 };
 
+use crate::form::number_field;
 use crate::units::{format_si, number};
 use crate::widgets::{Tone, path_field, section, stat, status_dot, toned, toned_if};
 
@@ -366,7 +367,7 @@ pub struct ConnectionPane {
     pub status: SessionStatus,
     /// Where the agent socket listens, or why it does not.
     pub agent_status: Option<Result<String, String>>,
-    /// The mode and address the socket was last set up with, so only a
+    /// What the socket was last set up with, so only a
     /// real change restarts it and cuts off its clients.
     pub agent_applied: Option<AgentSettings>,
 }
@@ -777,13 +778,10 @@ impl ConnectionPane {
                     }
                 });
             if safety.contact_check == ContactSignal::Current {
-                let mut na = safety.contact_current_a.unwrap_or_default() * 1e9;
                 ui.label("from");
-                if ui
-                    .add(egui::DragValue::new(&mut na).speed(0.1).suffix(" nA"))
-                    .changed()
-                {
-                    safety.contact_current_a = Some(na * 1e-9);
+                let mut amps = serde_json::json!(safety.contact_current_a);
+                if number_field(ui, &mut amps, Some("A"), Some("nA")) {
+                    safety.contact_current_a = amps.as_f64();
                 }
             }
         })

@@ -3,8 +3,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-use crate::control::Limits;
 use crate::controller_types::{PulseMethod, StabilityConfig};
+use crate::limits::Limits;
 use crate::machine_state::TowardSurface;
 
 /// One more signal to stream, beyond the standard set. The TCP logger is
@@ -52,7 +52,7 @@ pub struct SafetyConfig {
     pub contact_current_a: Option<f64>,
     /// Which way the Z signal goes as the tip nears the surface.
     pub z_toward_surface: TowardSurface,
-    /// The limits file (see [`crate::control::Limits`]), relative to the
+    /// The limits file (see [`crate::limits::Limits`]), relative to the
     /// working directory unless absolute. Unset, only the built-in rules
     /// hold.
     #[serde(skip_serializing_if = "Option::is_none")]

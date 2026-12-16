@@ -9,6 +9,7 @@ pub mod action;
 pub mod controllers;
 pub mod drift;
 pub mod guarded;
+pub mod limits;
 pub mod line_classifier;
 pub mod line_reader;
 pub mod loop_model;

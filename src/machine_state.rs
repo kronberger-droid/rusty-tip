@@ -47,17 +47,22 @@ pub enum TowardSurface {
     Decreasing,
 }
 
+impl TowardSurface {
+    /// How much nearer to the surface a change of Z by `rise_m` brings the
+    /// tip; negative when it takes it away.
+    pub fn nearer_by(self, rise_m: f64) -> f64 {
+        match self {
+            Self::Increasing => rise_m,
+            Self::Decreasing => -rise_m,
+        }
+    }
+}
+
 /// The Z feedback loop.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "loop")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Feedback {
-    /// Closed on `input`. What is safe depends on it: a bias that a current
-    /// loop answers by retracting may not move a frequency-shift loop at all.
-    On {
-        input: ZLoopInput,
-        /// In the unit of the input.
-        setpoint: f64,
-    },
+    On,
     Off,
 }
 
@@ -143,8 +148,12 @@ impl PllState {
 pub struct MachineState {
     // Read back by `refresh`.
     pub feedback: Option<Feedback>,
-    /// What the Z loop regulates on, or would if it were on.
+    /// What the Z loop regulates on, or would if it were on. What is safe
+    /// depends on it: a bias that a current loop answers by retracting may
+    /// not move a frequency-shift loop at all.
     pub loop_input: Option<ZLoopInput>,
+    /// In the unit of the loop's input.
+    pub z_setpoint: Option<f64>,
     pub bias_v: Option<f64>,
     pub scan_running: Option<bool>,
     pub pll: Option<PllState>,
@@ -172,32 +181,66 @@ impl MachineState {
         controller: &mut dyn SpmController,
         freq_shift: Option<SignalIndex>,
     ) -> Result<(), SpmError> {
-        (self.feedback, self.bias_v, self.scan_running) = (None, None, None);
-        (self.pll, self.z_m, self.loop_input) = (None, None, None);
+        self.read_back(controller, Facts::ALL)?;
+        let rest = (|| {
+            let scan_running = known(controller.scan_status())?;
+            let pll = match freq_shift {
+                Some(signal) => known(read_pll(controller, signal))?,
+                None => None,
+            };
+            Ok((scan_running, pll))
+        })();
+        match rest {
+            Ok((scan_running, pll)) => {
+                (self.scan_running, self.pll) = (scan_running, pll);
+                Ok(())
+            }
+            Err(e) => {
+                self.clear_readings();
+                Err(e)
+            }
+        }
+    }
 
+    fn clear_readings(&mut self) {
+        (self.feedback, self.bias_v, self.scan_running) = (None, None, None);
+        (self.pll, self.z_m) = (None, None);
+        (self.loop_input, self.z_setpoint) = (None, None);
+    }
+
+    /// Read back whether the loop is on, Z, and what `facts` asks for; contact
+    /// takes a check and is not read here. Every other value read back
+    /// becomes unknown, so nothing old is taken for current.
+    pub(crate) fn read_back(
+        &mut self,
+        controller: &mut dyn SpmController,
+        facts: Facts,
+    ) -> Result<(), SpmError> {
+        self.clear_readings();
         let status = known(controller.z_controller_status())?;
         if let Some(status) = status {
             self.saw_z_status(status);
         }
-        let z_loop = known(controller.read_controller(ControllerId::Z))?;
-        let z_loop = z_loop.and_then(|reading| match reading.params {
-            ControllerParams::Z(params) => Some((params.input(), params.setpoint)),
-            _ => None,
-        });
-        let feedback = status.and_then(|status| feedback_of(status, z_loop));
-        let bias_v = known(controller.get_bias())?;
-        let scan_running = known(controller.scan_status())?;
-        let pll = match freq_shift {
-            Some(signal) => known(read_pll(controller, signal))?,
-            None => None,
-        };
         let z_m = known(controller.z_position())?;
+        let z_loop = if facts.loop_input {
+            known(controller.read_controller(ControllerId::Z))?
+        } else {
+            None
+        };
+        let bias_v = if facts.bias {
+            known(controller.get_bias())?
+        } else {
+            None
+        };
 
-        (self.feedback, self.bias_v, self.scan_running) = (feedback, bias_v, scan_running);
-        (self.pll, self.z_m) = (pll, z_m);
-        self.loop_input = z_loop.map(|(input, _)| input);
+        self.feedback = status.and_then(feedback_of);
+        (self.z_m, self.bias_v) = (z_m, bias_v);
+        if let Some(ControllerParams::Z(params)) = z_loop.map(|reading| reading.params) {
+            self.loop_input = Some(params.input());
+            self.z_setpoint = Some(params.setpoint);
+        }
         let landed = self.engagement != Some(Engagement::Approaching);
-        if landed && matches!(self.feedback, Some(Feedback::On { .. })) && z_m.is_some() {
+        if landed && self.feedback == Some(Feedback::On) && z_m.is_some() {
             self.last_feedback_z_m = z_m;
         }
         Ok(())
@@ -233,11 +276,7 @@ impl MachineState {
     /// How much nearer to the surface `z_m` is than the last height under
     /// feedback, in metres; negative when it is further away.
     pub fn depth_of(&self, z_m: f64, toward: TowardSurface) -> Option<f64> {
-        let rise = z_m - self.last_feedback_z_m?;
-        Some(match toward {
-            TowardSurface::Increasing => rise,
-            TowardSurface::Decreasing => -rise,
-        })
+        Some(toward.nearer_by(z_m - self.last_feedback_z_m?))
     }
 
     /// Those of `requirements` that do not hold, or are not known to.
@@ -263,9 +302,9 @@ fn known<T>(read: Result<T, SpmError>) -> Result<Option<T>, SpmError> {
 }
 
 /// `None` while the loop is held or changing over.
-fn feedback_of(status: ZControllerStatus, z_loop: Option<(ZLoopInput, f64)>) -> Option<Feedback> {
+fn feedback_of(status: ZControllerStatus) -> Option<Feedback> {
     match status {
-        ZControllerStatus::On => z_loop.map(|(input, setpoint)| Feedback::On { input, setpoint }),
+        ZControllerStatus::On => Some(Feedback::On),
         // A tripped safe-tip has switched the loop off.
         ZControllerStatus::Off | ZControllerStatus::SafeTip => Some(Feedback::Off),
         ZControllerStatus::Hold
@@ -308,7 +347,7 @@ impl Requirement {
     /// Whether `state` is known to meet this.
     pub fn holds(self, state: &MachineState) -> bool {
         match self {
-            Self::FeedbackOn => matches!(state.feedback, Some(Feedback::On { .. })),
+            Self::FeedbackOn => state.feedback == Some(Feedback::On),
             Self::Engaged => state.engagement == Some(Engagement::Engaged),
             Self::Withdrawn => state.engagement == Some(Engagement::Withdrawn),
             // Without a check the operator answers for this.
@@ -370,10 +409,48 @@ pub enum Command {
     CoarseMoveTo,
 }
 
+/// What a [`Rule`] needs looked up for a command, each at a cost: these take
+/// several round trips. The rest of the [`MachineState`] a rule may go by is
+/// remembered or always read, except the PLL and the scan, which are not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Facts {
+    pub bias: bool,
+    /// What the Z loop regulates on, and its setpoint.
+    pub loop_input: bool,
+    pub contact: bool,
+}
+
+impl Facts {
+    pub const NONE: Self = Self {
+        bias: false,
+        loop_input: false,
+        contact: false,
+    };
+    pub const ALL: Self = Self {
+        bias: true,
+        loop_input: true,
+        contact: true,
+    };
+
+    fn and(self, other: Self) -> Self {
+        Self {
+            bias: self.bias || other.bias,
+            loop_input: self.loop_input || other.loop_input,
+            contact: self.contact || other.contact,
+        }
+    }
+}
+
 /// One thing that must never be done to the tip.
 pub trait Rule: Send + Sync {
     /// Short identifier, for the log.
     fn name(&self) -> &str;
+
+    /// What [`check`](Self::check) goes by for `command`. What is not asked
+    /// for may be unknown or out of date.
+    fn needs(&self, _command: &Command) -> Facts {
+        Facts::ALL
+    }
 
     /// `Err` with the reason to refuse `command` in `state`. A rule has
     /// nothing to say about a command it does not concern, and refuses one
@@ -410,6 +487,13 @@ pub struct RuleSet {
 impl RuleSet {
     pub fn new(rules: Vec<Box<dyn Rule>>) -> Self {
         Self { rules }
+    }
+
+    /// What the rules together need looked up for `command`.
+    pub fn needs(&self, command: &Command) -> Facts {
+        self.rules
+            .iter()
+            .fold(Facts::NONE, |facts, rule| facts.and(rule.needs(command)))
     }
 
     /// Ask every rule in order; the first refusal stands. A withdraw is
@@ -467,9 +551,8 @@ mod tests {
         };
         state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
 
-        let Some(Feedback::On { input, .. }) = state.feedback else {
-            panic!("the mock's loop is on: {state:?}")
-        };
+        assert_eq!(state.feedback, Some(Feedback::On));
+        let input = state.loop_input.expect("the mock has a Z loop");
         assert_eq!(input.quantity, ZQuantity::Current);
         assert_eq!(state.last_feedback_z_m, state.z_m);
         assert!(

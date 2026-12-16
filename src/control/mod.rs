@@ -21,7 +21,6 @@
 //! the outcome without reading the message.
 
 pub mod inspect;
-pub mod limits;
 pub mod server;
 pub mod spectrum;
 
@@ -37,7 +36,7 @@ use serde_json::{Value, json};
 use crate::session::{ConnState, PresetLoad, Session, SessionCmd, SessionRemote, SessionStatus};
 use crate::spm_error::SpmError;
 
-pub use limits::Limits;
+pub use crate::limits::{self, Limits};
 
 /// Version of the request and reply shapes. Raised on any change a client
 /// would notice.

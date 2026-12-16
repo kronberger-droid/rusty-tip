@@ -8,7 +8,7 @@ use crate::controller_types::BiasSweepPolarity;
 use crate::controllers::{ApplyPreset, ControllerId, PresetStore, TomlPresetStore};
 use crate::event::{Event, EventBus};
 use crate::guarded::{GuardedController, shift_in_contact};
-use crate::machine_state::{Command, PLL_LOOPS, Refusal, require_pll_loops};
+use crate::machine_state::{Command, PLL_LOOPS, require_pll_loops};
 use crate::routine::{
     Cycles, ExitPolicy, LandingGate, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
     StableReadSpec, ZHome, run_routine,
@@ -150,6 +150,16 @@ struct SweepPlan {
     bias_range: (f64, f64),
     index: usize,
     total: usize,
+}
+
+impl SweepPlan {
+    /// The bias at each of `steps` steps. The end of the range is not one of
+    /// them.
+    fn biases(&self, steps: u16) -> impl Iterator<Item = f64> {
+        let (from, to) = self.bias_range;
+        let size = (to - from) / f64::from(steps);
+        (0..steps).map(move |step| from + f64::from(step) * size)
+    }
 }
 
 impl<'a> TipPrep<'a> {
@@ -316,7 +326,7 @@ impl<'a> TipPrep<'a> {
     /// is told, since a machine may have no check of its own.
     fn in_contact(&self, rt: &mut Rt, read: &StableRead) -> bool {
         let found = shift_in_contact(read.value, read.frozen, self.pll_limit_hz);
-        rt.guard().report_contact(found);
+        rt.controller().report_contact(found);
         found
     }
 
@@ -416,14 +426,17 @@ impl<'a> TipPrep<'a> {
     /// that cannot work ends now and not at the first stability check.
     fn ask_ahead(&self, rt: &mut Rt) -> Result<(), SpmError> {
         let stability = &self.config.tip_prep.stability;
-        if stability.check_stability {
-            for plan in build_sweep_plans(&self.config.tip_prep) {
-                let (from, to) = plan.bias_range;
-                let last = to - (to - from) / f64::from(stability.bias_steps.max(1));
-                for volts in [from, last] {
-                    rt.guard().ask(Command::SetBias { volts })?;
-                }
-            }
+        if !stability.check_stability {
+            return Ok(());
+        }
+        // The rules go by magnitude, so one polarity speaks for both.
+        let plans = build_sweep_plans(&self.config.tip_prep);
+        let ends = plans.first().map(|plan| {
+            let mut biases = plan.biases(stability.bias_steps);
+            [biases.next(), biases.last()]
+        });
+        for volts in ends.into_iter().flatten().flatten() {
+            rt.controller().ask(Command::SetBias { volts })?;
         }
         Ok(())
     }
@@ -833,22 +846,13 @@ impl<'a> TipPrep<'a> {
         }
 
         // Step bias through range
-        let bias_step_size = (plan.bias_range.1 - plan.bias_range.0) / sc.bias_steps as f64;
-        let mut current_bias = plan.bias_range.0;
-
-        for step in 0..sc.bias_steps {
+        for (step, bias) in plan.biases(sc.bias_steps).enumerate() {
             rt.check_shutdown()?;
-            rt.bias()?.set(current_bias)?;
+            rt.bias()?.set(bias)?;
 
-            log::debug!(
-                "Step {}/{}: bias={:.3}V",
-                step + 1,
-                sc.bias_steps,
-                current_bias
-            );
+            log::debug!("Step {}/{}: bias={:.3}V", step + 1, sc.bias_steps, bias);
 
             rt.settle(sc.step_period_ms)?;
-            current_bias += bias_step_size;
         }
 
         log::info!("Bias sweep completed");
@@ -917,17 +921,9 @@ impl Routine for TipPrep<'_> {
         }
 
         log::info!("Initializing...");
-        let hardest = Command::Pulse {
+        rt.controller().within_limits(Command::Pulse {
             volts: self.config.pulse_method.max_voltage(),
-        };
-        rt.guard()
-            .limits()
-            .allow(&hardest)
-            .map_err(|reason| Refusal {
-                rule: "limits".into(),
-                reason,
-                command: hardest,
-            })?;
+        })?;
         self.read_pll_limit(rt)?;
         rt.bias()?.set(self.config.tip_prep.initial_bias_v)?;
         rt.z()?

@@ -26,7 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `GuardedController` wraps any controller and remembers what the commands did: approaching, engaged, homed or withdrawn, the last height under feedback, suspected contact, the tip's condition.
   It looks for contact by the frequency shift (`FreqShiftContact`) or by a current limit for an STM (`CurrentContact`), or not at all; `ContactCheck` is the trait for another way.
 - **A routine is kept from what could cost the tip.**
-  Before a pulse, a dip, an approach, a coarse step, a change of bias or setpoint and a few more, the machine's state is read again and the rules in `rules` are asked.
+  Before a pulse, a dip, an approach, a coarse step, a change of bias or setpoint and a few more, what the rules need is read again and the rules in `rules` are asked.
   Refused are, among others, a pulse in contact or when that cannot be told, steps to the side unless withdrawn, and a bias under 0.1 V on a current loop; [library.md](docs/library.md#what-a-routine-may-not-do) has the list.
   A refused command is not sent, and the run ends with the tip withdrawn.
   The operator's own commands are sent as before, with a warning in the log.
@@ -35,7 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Limits` has `min_bias_v` and `max_dip_m`, and `serve` reports the limits of the config it was started with.
 - `SpmController` gains `controller_enabled`, which asks Nanonis for a loop's on/off state alone instead of all its parameters.
 - **Breaking (library):** `run_routine`, `Rt::new` and `JobCx::controller` take a `GuardedController`.
-  Wrap yours with `GuardedController::new(Box::new(controller))`; a job that calls the controller directly has to import `SpmController`.
+  Wrap yours with `GuardedController::new(Box::new(controller))`; a job or routine that calls the controller directly has to import `SpmController`.
 - **Breaking (library):** `MachineState::refresh` takes the frequency-shift signal as an `Option`, for a machine without a PLL, and `Engagement` has two new variants, `Approaching` and `Homed`.
 - **Breaking (library):** `SpmError` has a new variant, `Refused`.
 - **The mock can show the tip in its scans.**
@@ -58,6 +58,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The stability sweep goes down to 0.2 V by default, not 0.01 V.**
   A config with a lower `bias_range` is refused on a current loop before the first pulse.
 - **Breaking (library):** `MachineState::contact_suspected` is now `contact`, a `Contact`, which tells "not checked" from "cannot tell".
+  `Feedback::On` carries nothing any more: what the loop regulates on and its setpoint are `loop_input` and `z_setpoint`, known with the loop off too.
 
 ### Removed
 

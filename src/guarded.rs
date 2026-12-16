@@ -28,8 +28,8 @@ use nanonis_rs::{
 
 use crate::action::signals::{compute_stability_metrics, is_frozen};
 use crate::config::{ContactSignal, SafetyConfig};
-use crate::control::Limits;
 use crate::controllers::{ControllerId, ControllerParams, ControllerReading};
+use crate::limits::Limits;
 use crate::machine_state::{
     Command, Contact, Engagement, MachineState, RuleSet, TipCondition, TowardSurface, railed,
     require_pll_loops,
@@ -168,17 +168,18 @@ impl GuardedController {
     /// rules go by the default [`Limits`].
     pub fn new(inner: Box<dyn SpmController>) -> Self {
         let (limits, toward) = (Limits::default(), TowardSurface::default());
-        let mut guarded = Self {
+        Self {
             inner,
-            state: MachineState::default(),
+            state: MachineState {
+                contact: Contact::NotChecked,
+                ..MachineState::default()
+            },
             contact_check: None,
             rules: rules::standard(&limits, toward),
             limits,
             toward,
             enforced: false,
-        };
-        guarded.forget();
-        guarded
+        }
     }
 
     /// Set the machine up as its config says, with the signals its registry
@@ -226,12 +227,13 @@ impl GuardedController {
         &self.limits
     }
 
-    /// Whether a rule's no is an error. Off until a routine starts.
-    pub fn enforce(&mut self, on: bool) {
+    /// Whether a rule's no is an error. Off until a routine starts. Returns
+    /// what it was, to be put back.
+    pub fn enforce(&mut self, on: bool) -> bool {
         if on && self.contact_check.is_none() {
             log::warn!("Nothing checks for contact on this machine; pulses are fired regardless");
         }
-        self.enforced = on;
+        std::mem::replace(&mut self.enforced, on)
     }
 
     /// The state as last read back and remembered.
@@ -284,18 +286,17 @@ impl GuardedController {
             }
             return Ok(self.state.contact);
         };
-        self.state.contact = match check.in_contact(&mut *self.inner) {
+        let found = check.in_contact(&mut *self.inner);
+        self.state.contact = match &found {
             Ok(true) => Contact::Suspected,
             Ok(false) => Contact::Clear,
-            Err(e) if e.is_connection_error() => {
-                self.state.contact = Contact::Unknown;
-                return Err(e);
-            }
-            Err(e) => {
-                log::warn!("Contact check '{}' cannot tell: {e}", check.name());
-                Contact::Unknown
-            }
+            Err(_) => Contact::Unknown,
         };
+        match found {
+            Err(e) if e.is_connection_error() => return Err(e),
+            Err(e) => log::warn!("Contact check '{}' cannot tell: {e}", check.name()),
+            Ok(_) => {}
+        }
         Ok(self.state.contact)
     }
 
@@ -303,20 +304,9 @@ impl GuardedController {
     /// now. Asked before every command that could cost the tip; a routine can
     /// ask ahead.
     pub fn ask(&mut self, command: Command) -> Result<()> {
-        self.ask_with(|_| command)
-    }
-
-    /// [`ask`](Self::ask), for a command that depends on the state.
-    fn ask_with(&mut self, describe: impl FnOnce(&MachineState) -> Command) -> Result<()> {
-        // The PLL stays out of it: a rule goes by contact, which has its own
-        // reading below.
-        self.refresh(None)?;
-        let command = describe(&self.state);
-        let goes_by_contact = matches!(
-            command,
-            Command::Pulse { .. } | Command::Dip { .. } | Command::FeedbackOff
-        );
-        if goes_by_contact && self.check_contact()? == Contact::Unknown {
+        let needs = self.rules.needs(&command);
+        self.state.read_back(&mut *self.inner, needs)?;
+        if needs.contact && self.check_contact()? == Contact::Unknown {
             // One bad reading is no reason to end a run.
             self.check_contact()?;
         }
@@ -331,6 +321,13 @@ impl GuardedController {
                 Ok(())
             }
         }
+    }
+
+    /// Whether `command` stays inside the [`Limits`], without a look at the
+    /// machine.
+    pub fn within_limits(&self, command: Command) -> Result<()> {
+        let limits = RuleSet::new(vec![Box::new(self.limits.clone())]);
+        Ok(limits.check(&command, &self.state)?)
     }
 
     /// A coarse step, done or failed halfway. Withdrawn is the one place it
@@ -355,10 +352,7 @@ impl GuardedController {
 fn dip_of(config: &TipShaperConfig, toward: TowardSurface) -> Command {
     let first = f64::from(config.tip_lift_m);
     let second = first + f64::from(config.lift_height_m);
-    let depth_m = match toward {
-        TowardSurface::Increasing => first.max(second),
-        TowardSurface::Decreasing => -first.min(second),
-    };
+    let depth_m = toward.nearer_by(first).max(toward.nearer_by(second));
     let during = if config.change_bias {
         config.bias_v
     } else {
@@ -400,12 +394,13 @@ impl SpmController for GuardedController {
         z_hold: bool,
         absolute: bool,
     ) -> Result<()> {
-        self.ask_with(|state| Command::Pulse {
-            volts: match (absolute, state.bias_v) {
-                (true, _) => voltage,
-                (false, bias_v) => bias_v.unwrap_or(f64::NAN) + voltage,
-            },
-        })?;
+        let volts = if absolute {
+            voltage
+        } else {
+            // Unknown is for the limits to refuse.
+            self.inner.get_bias().unwrap_or(f64::NAN) + voltage
+        };
+        self.ask(Command::Pulse { volts })?;
         self.tip_changed();
         self.inner.bias_pulse(voltage, width, z_hold, absolute)
     }
@@ -569,8 +564,11 @@ impl SpmController for GuardedController {
                 setpoint: z.setpoint,
             })?;
             // An empty name leaves the loop on what it has.
-            if !z.active.is_empty() && self.state.loop_input != Some(z.input()) {
-                self.ask(Command::SwitchLoopInput)?;
+            if !z.active.is_empty() {
+                let now = self.inner.read_controller(id).map(|reading| reading.params);
+                if !matches!(now, Ok(ControllerParams::Z(now)) if now.input() == z.input()) {
+                    self.ask(Command::SwitchLoopInput)?;
+                }
             }
         }
         self.inner.write_controller(id, params)

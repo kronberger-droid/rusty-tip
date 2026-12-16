@@ -113,7 +113,8 @@ The pieces, in the order you meet them:
 - **`rt.presets()?`** — `load_settings(path)` and `load_layout(path)`, for a routine that depends on particular controller settings.
   Loading a file is sometimes the only way to set a module over TCP, so this is a first-class step, not a workaround.
   A load persists for the rest of the connection and cannot be undone; it goes to the log as an action and as a typed `routine/settings_loaded` or `routine/layout_loaded` event, so whoever runs next can see the controller's state moved.
-- **`rt.controller()`** — the escape hatch to the bare `SpmController` for anything the handles don't cover; calls through it bypass event logging.
+- **`rt.controller()`** — the escape hatch to the controller itself, for anything the handles don't cover; calls through it bypass event logging, but not the rules.
+  Import `SpmController` to call it.
 
 ## The routine harness
 
@@ -211,7 +212,7 @@ A routine that reads the signal anyway can say what it found with `report_contac
 
 ### What a routine may not do
 
-Before a command that could cost the tip, the controller reads the machine's state again and asks the rules in `rusty_tip::rules`:
+Before a command that could cost the tip, the controller reads what the rules in `rusty_tip::rules` need to know about the machine, and asks them:
 
 - no pulse, no dip and no opening the Z loop in contact, or when the check cannot tell
 - no bias, pulse, setpoint or number of coarse steps outside the `Limits`
@@ -224,7 +225,7 @@ Before a command that could cost the tip, the controller reads the machine's sta
 A fact that is not known counts as unsafe, and a withdraw is never asked about.
 The command is not sent, and the call returns `SpmError::Refused` with the rule and the reason.
 A routine that ends with it withdraws the tip, with `ExitPolicy::LeaveInPlace` too.
-`rt.guard().ask(command)` asks ahead without sending anything.
+`rt.controller().ask(command)` asks ahead without sending anything.
 
 The rules are enforced while `run_routine` runs.
 What the operator does by hand, like applying a preset, is sent with a warning in the log.

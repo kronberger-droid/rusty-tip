@@ -47,10 +47,10 @@ use nanonis_rs::motor::MotorGroup;
 
 use crate::action::signals::{MAX_POLLED_SAMPLES, compute_stability_metrics};
 use crate::config::{AppConfig, NanonisConfig, SafetyConfig, TcpChannelMapping};
-use crate::control::Limits;
 use crate::event::{ChannelForwarder, Event, EventBus, EventEmitter, FileLogger, Observer};
 use crate::experiment_log::{ControllerFacts, LogEvent, RunHeader, ToolSchema};
 use crate::guarded::GuardedController;
+use crate::limits::Limits;
 use crate::mock_controller::{MockController, models};
 use crate::nanonis_controller::{CoarseMotor, NanonisController, NanonisSetupConfig, StreamSetup};
 use crate::routine::{LayoutLoadedEvent, Outcome, SettingsLoadedEvent, panic_message};
@@ -498,9 +498,9 @@ impl Session {
         files: PresetFiles,
     ) -> Result<(), SpmError> {
         self.disconnect();
-        let (layout, settings) = load_presets(&mut *controller, &files, "connect")?;
+        let loads = load_presets(&mut *controller, &files, "connect")?;
         let safety = SafetyConfig::default();
-        self.install(controller, registry, files, (layout, settings), &safety)
+        self.install(controller, registry, files, loads, &safety)
     }
 
     fn install(

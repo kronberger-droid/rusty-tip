@@ -490,3 +490,17 @@ fn a_refused_routine_withdraws_even_if_it_leaves_the_tip_in_place() {
     let aside = MotorDisplacement { x: 3, y: 0, z: 0 };
     controller.move_motor_3d(aside, true).unwrap();
 }
+
+/// Every read is a round trip, and a sweep sets the bias a thousand times.
+#[test]
+fn a_bias_step_reads_no_more_than_the_rules_need() {
+    let mock = mock(-1.0).build();
+    let obs = mock.observations();
+    let mut controller = GuardedController::new(Box::new(mock));
+    obs.lock().calls.clear();
+    controller.set_bias(0.5).unwrap();
+    assert_eq!(
+        obs.lock().calls,
+        ["z_controller_status", "z_position", "set_bias"]
+    );
+}

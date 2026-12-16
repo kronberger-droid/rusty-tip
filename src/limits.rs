@@ -12,7 +12,7 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::machine_state::Command;
+use crate::machine_state::{Command, Facts, MachineState, Rule};
 
 /// Bounds on what may be done. See the [module docs](self).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -84,9 +84,18 @@ impl Limits {
         }
         Ok(())
     }
+}
 
-    /// Whether `command` stays inside, or the reason it does not.
-    pub fn allow(&self, command: &Command) -> Result<(), String> {
+impl Rule for Limits {
+    fn name(&self) -> &str {
+        "limits"
+    }
+
+    fn needs(&self, _: &Command) -> Facts {
+        Facts::NONE
+    }
+
+    fn check(&self, command: &Command, _: &MachineState) -> Result<(), String> {
         let within = |what: &str, volts: f64, max: Option<f64>| {
             if !volts.is_finite() {
                 return Err(format!("the {what} is not known"));
@@ -173,6 +182,7 @@ mod tests {
             z_setpoint: Some([1e-11, 1e-9]),
             ..Limits::default()
         };
+        let state = MachineState::default();
         let step = |x, z| Command::CoarseMove { x, y: 0, z };
         for inside in [
             Command::SetBias { volts: -2.0 },
@@ -180,7 +190,7 @@ mod tests {
             Command::SetZSetpoint { setpoint: 1e-10 },
             step(-5, -100),
         ] {
-            assert_eq!(limits.allow(&inside), Ok(()), "{inside:?}");
+            assert_eq!(limits.check(&inside, &state), Ok(()), "{inside:?}");
         }
         for outside in [
             Command::SetBias { volts: -2.1 },
@@ -190,10 +200,14 @@ mod tests {
             step(0, 6),
             Command::CoarseMoveTo,
         ] {
-            assert!(limits.allow(&outside).is_err(), "{outside:?}");
-            assert_eq!(Limits::default().allow(&outside), Ok(()), "{outside:?}");
+            assert!(limits.check(&outside, &state).is_err(), "{outside:?}");
+            assert_eq!(
+                Limits::default().check(&outside, &state),
+                Ok(()),
+                "{outside:?}"
+            );
         }
         let nan = Command::SetBias { volts: f64::NAN };
-        assert!(Limits::default().allow(&nan).is_err());
+        assert!(Limits::default().check(&nan, &state).is_err());
     }
 }

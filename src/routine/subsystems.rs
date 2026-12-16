@@ -13,7 +13,7 @@ use nanonis_rs::scan::{ScanConfig, ScanLineEnd, ScanProps, ScanPropsBuilder};
 
 use crate::event::Event;
 use crate::multi_pass::MultiPassConfig;
-use crate::spm_controller::{DriftComp, ScanBuffer};
+use crate::spm_controller::{DriftComp, ScanBuffer, SpmController};
 
 use super::events::{LayoutLoadedEvent, SettingsLoadedEvent};
 

@@ -2,10 +2,10 @@
 //!
 //! They bound what is sent, and cannot promise that the tip survives it.
 
-use crate::control::Limits;
 use crate::controllers::{ZLoopInput, ZQuantity};
+use crate::limits::Limits;
 use crate::machine_state::{
-    Command, Contact, Engagement, Feedback, MachineState, Rule, RuleSet, TowardSurface,
+    Command, Contact, Engagement, Facts, Feedback, MachineState, Rule, RuleSet, TowardSurface,
 };
 
 /// Lowest bias under a loop that may regulate on current, in volts, unless
@@ -30,33 +30,35 @@ pub fn standard(limits: &Limits, toward: TowardSurface) -> RuleSet {
     ])
 }
 
-/// What can be said of a command without knowing the machine's state.
-impl Rule for Limits {
-    fn name(&self) -> &str {
-        "limits"
-    }
-
-    fn check(&self, command: &Command, _: &MachineState) -> Result<(), String> {
-        self.allow(command)
-    }
-}
-
 /// No pulse, no dip and no opening the loop while the tip may be touching
 /// the surface.
 struct NotInContact;
+
+impl NotInContact {
+    fn concerns(command: &Command) -> bool {
+        matches!(
+            command,
+            Command::Pulse { .. } | Command::Dip { .. } | Command::FeedbackOff
+        )
+    }
+}
 
 impl Rule for NotInContact {
     fn name(&self) -> &str {
         "contact"
     }
 
+    fn needs(&self, command: &Command) -> Facts {
+        Facts {
+            contact: Self::concerns(command),
+            ..Facts::NONE
+        }
+    }
+
     fn check(&self, command: &Command, state: &MachineState) -> Result<(), String> {
-        let concerned = match command {
-            Command::Pulse { .. } | Command::Dip { .. } => true,
-            Command::FeedbackOff => state.feedback != Some(Feedback::Off),
-            _ => false,
-        };
-        if !concerned {
+        let open_already =
+            *command == Command::FeedbackOff && state.feedback == Some(Feedback::Off);
+        if !Self::concerns(command) || open_already {
             return Ok(());
         }
         match state.contact {
@@ -76,6 +78,24 @@ struct BiasForCurrent {
 impl Rule for BiasForCurrent {
     fn name(&self) -> &str {
         "bias_for_current"
+    }
+
+    fn needs(&self, command: &Command) -> Facts {
+        match command {
+            // Enough for any loop, so which one it is need not be read. A
+            // sweep sets the bias a thousand times.
+            Command::SetBias { volts } if volts.abs() >= self.min_v => Facts::NONE,
+            Command::SetBias { .. } => Facts {
+                loop_input: true,
+                ..Facts::NONE
+            },
+            Command::Approach | Command::FeedbackOn => Facts {
+                loop_input: true,
+                bias: true,
+                ..Facts::NONE
+            },
+            _ => Facts::NONE,
+        }
     }
 
     fn check(&self, command: &Command, state: &MachineState) -> Result<(), String> {
@@ -120,18 +140,21 @@ impl Rule for DipLimit {
         "dip_limit"
     }
 
+    fn needs(&self, _: &Command) -> Facts {
+        Facts::NONE
+    }
+
     fn check(&self, command: &Command, state: &MachineState) -> Result<(), String> {
         let depth_now = match state.feedback {
-            Some(Feedback::On { .. }) => Some(0.0),
+            Some(Feedback::On) => Some(0.0),
             _ => state.z_m.and_then(|z| state.depth_of(z, self.toward)),
         };
         let depth_m = match *command {
             Command::Dip { depth_m, .. } => depth_now.map(|now| now + depth_m),
             Command::MoveZ { z_m } => {
-                let nearer = state.z_m.is_none_or(|now| match self.toward {
-                    TowardSurface::Increasing => z_m > now,
-                    TowardSurface::Decreasing => z_m < now,
-                });
+                let nearer = state
+                    .z_m
+                    .is_none_or(|now| self.toward.nearer_by(z_m - now) > 0.0);
                 // Backing off needs no limit, and a NaN is no way back.
                 if !nearer && z_m.is_finite() {
                     return Ok(());
@@ -164,6 +187,10 @@ impl Rule for CoarseWithdrawn {
         "coarse_withdrawn"
     }
 
+    fn needs(&self, _: &Command) -> Facts {
+        Facts::NONE
+    }
+
     fn check(&self, command: &Command, state: &MachineState) -> Result<(), String> {
         let back_only = match *command {
             Command::CoarseMove { x, y, z } => x == 0 && y == 0 && z <= 0,
@@ -184,6 +211,10 @@ struct LoopAtRest;
 impl Rule for LoopAtRest {
     fn name(&self) -> &str {
         "loop_at_rest"
+    }
+
+    fn needs(&self, _: &Command) -> Facts {
+        Facts::NONE
     }
 
     fn check(&self, command: &Command, state: &MachineState) -> Result<(), String> {
@@ -207,6 +238,10 @@ impl Rule for HomeBacksOff {
         "home_backs_off"
     }
 
+    fn needs(&self, _: &Command) -> Facts {
+        Facts::NONE
+    }
+
     fn check(&self, command: &Command, state: &MachineState) -> Result<(), String> {
         if *command == Command::GoHome && state.home_backs_off != Some(true) {
             return Err("Z home was not set to back off in this run".into());
@@ -220,13 +255,9 @@ mod tests {
     use super::*;
 
     fn engaged_on(name: &str) -> MachineState {
-        let input = ZLoopInput::from_name(name);
         MachineState {
-            feedback: Some(Feedback::On {
-                input,
-                setpoint: 1e-10,
-            }),
-            loop_input: Some(input),
+            feedback: Some(Feedback::On),
+            loop_input: Some(ZLoopInput::from_name(name)),
             bias_v: Some(0.5),
             z_m: Some(0.0),
             last_feedback_z_m: Some(0.0),
