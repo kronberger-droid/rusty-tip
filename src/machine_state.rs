@@ -266,7 +266,12 @@ pub enum Command {
     /// held: positive is nearer, whichever way Z counts.
     Dip {
         depth_m: f64,
+        /// The voltage furthest from zero at any point of the dip. The tip
+        /// shaper applies up to two.
+        peak_bias_v: f64,
     },
+    /// Bring the tip to the surface until the loop holds it.
+    Approach,
     /// Coarse steps; `z` positive approaches.
     CoarseMove {
         x: i32,
