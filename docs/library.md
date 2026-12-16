@@ -207,8 +207,29 @@ How a machine notices contact is a `ContactCheck`, set with `set_contact_check`:
 `check_contact()` reads the signal without moving the tip and answers `Clear`, `Suspected`, `Unknown` or `NotChecked`.
 Another way to notice contact is another implementation of the trait.
 
-Nothing is refused yet: the rules that go by this state are a later step.
-`TipPrep` still looks for contact by itself, from the readings it takes anyway.
+A routine that reads the signal anyway can say what it found with `report_contact`, as `TipPrep` does.
+
+### What a routine may not do
+
+Before a command that could cost the tip, the controller reads the machine's state again and asks the rules in `rusty_tip::rules`:
+
+- no pulse, no dip and no opening the Z loop in contact, or when the check cannot tell
+- no bias, pulse, setpoint or number of coarse steps outside the `Limits`
+- no bias under 0.1 V while the Z loop may regulate on current, and no approach or closing the loop with one
+- no dip and no Z move further than `max_dip_m` past the height the loop last held, and none at all while that is not set
+- no coarse steps unless withdrawn, except straight back
+- no settings file and no other input for the Z loop unless homed or withdrawn
+- no going home unless this run has set home to back off
+
+A fact that is not known counts as unsafe, and a withdraw is never asked about.
+The command is not sent, and the call returns `SpmError::Refused` with the rule and the reason.
+A routine that ends with it withdraws the tip, with `ExitPolicy::LeaveInPlace` too.
+`rt.guard().ask(command)` asks ahead without sending anything.
+
+The rules are enforced while `run_routine` runs.
+What the operator does by hand, like applying a preset, is sent with a warning in the log.
+
+A session takes the contact check and the limits from the config's `[safety]`; with a controller of your own, call `GuardedController::configure`.
 
 ## Sessions and jobs
 

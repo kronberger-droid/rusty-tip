@@ -1,10 +1,16 @@
 //! The controller every routine runs on: any [`SpmController`], followed
-//! closely enough to say what state the tip is in.
+//! closely enough to say what state the tip is in, and kept from what could
+//! cost it.
 //!
 //! A controller cannot report whether the tip is engaged or what a pulse did
 //! to it. [`GuardedController`] sees every command, so it keeps the part of
 //! [`MachineState`] that has to be remembered, and it looks for contact with
-//! whatever [`ContactCheck`] the machine has. It refuses nothing yet.
+//! whatever [`ContactCheck`] the machine has.
+//!
+//! Before a command that could cost the tip it reads the machine's state
+//! again and asks the [rules](crate::rules). In a routine a rule's no is an
+//! error, and the command is not sent. The operator's own commands are sent
+//! all the same, with a warning in the log.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -21,8 +27,14 @@ use nanonis_rs::{
 };
 
 use crate::action::signals::{compute_stability_metrics, is_frozen};
+use crate::config::{ContactSignal, SafetyConfig};
+use crate::control::Limits;
 use crate::controllers::{ControllerId, ControllerParams, ControllerReading};
-use crate::machine_state::{Engagement, MachineState, TipCondition, railed, require_pll_loops};
+use crate::machine_state::{
+    Command, Contact, Engagement, MachineState, RuleSet, TipCondition, TowardSurface, railed,
+    require_pll_loops,
+};
+use crate::rules;
 use crate::signal_registry::SignalIndex;
 use crate::spm_controller::{
     AcquisitionMode, Capability, DataStreamStatus, DriftComp, Result, ScanBuffer, SpmController,
@@ -52,6 +64,12 @@ pub trait ContactCheck: Send {
     fn in_contact(&self, controller: &mut dyn SpmController) -> Result<bool>;
 }
 
+/// Whether a frequency shift says contact: it sits at the PLL's limit, or it
+/// is one exact value over and over. Without a limit only the second tells.
+pub(crate) fn shift_in_contact(mean_hz: f64, frozen: bool, limit_hz: Option<f64>) -> bool {
+    frozen || limit_hz.is_some_and(|limit| railed(mean_hz, limit))
+}
+
 /// Contact by a frequency shift at the PLL's limit, or a frozen one.
 #[derive(Debug, Clone, Copy)]
 pub struct FreqShiftContact {
@@ -79,7 +97,7 @@ impl ContactCheck for FreqShiftContact {
         }
         let samples = read(controller, self.signal)?;
         let (mean, ..) = compute_stability_metrics(&samples);
-        Ok(is_frozen(&samples) || railed(mean, limit_hz))
+        Ok(shift_in_contact(mean, is_frozen(&samples), Some(limit_hz)))
     }
 }
 
@@ -117,15 +135,19 @@ impl ContactCheck for CurrentContact {
     }
 }
 
-/// What [`GuardedController::check_contact`] found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Contact {
-    Clear,
-    Suspected,
-    /// There is a check, and it could not tell.
-    Unknown,
-    /// This machine has no check.
-    NotChecked,
+/// A check whose signal this machine does not have.
+struct NoSignal(&'static str);
+
+impl ContactCheck for NoSignal {
+    fn name(&self) -> &str {
+        self.0
+    }
+
+    fn in_contact(&self, _: &mut dyn SpmController) -> Result<bool> {
+        Err(SpmError::Workflow(
+            "this machine has no such signal; see `contact_check` under [safety]".into(),
+        ))
+    }
 }
 
 /// A controller that remembers what was done with it. See the
@@ -134,25 +156,82 @@ pub struct GuardedController {
     inner: Box<dyn SpmController>,
     state: MachineState,
     contact_check: Option<Box<dyn ContactCheck>>,
-    /// Z home was last set to back off from wherever the tip is.
-    home_backs_off: bool,
+    limits: Limits,
+    toward: TowardSurface,
+    rules: RuleSet,
+    /// A rule's no is an error, and not only a warning.
+    enforced: bool,
 }
 
 impl GuardedController {
-    /// Nothing is known about the tip, and nothing checks for contact.
+    /// Nothing is known about the tip, nothing checks for contact, and the
+    /// rules go by the default [`Limits`].
     pub fn new(inner: Box<dyn SpmController>) -> Self {
-        Self {
+        let (limits, toward) = (Limits::default(), TowardSurface::default());
+        let mut guarded = Self {
             inner,
             state: MachineState::default(),
             contact_check: None,
-            home_backs_off: false,
-        }
+            rules: rules::standard(&limits, toward),
+            limits,
+            toward,
+            enforced: false,
+        };
+        guarded.forget();
+        guarded
+    }
+
+    /// Set the machine up as its config says, with the signals its registry
+    /// names. An error if the limits file cannot be read.
+    pub fn configure(
+        &mut self,
+        safety: &SafetyConfig,
+        freq_shift: Option<SignalIndex>,
+        current: Option<SignalIndex>,
+    ) -> Result<()> {
+        safety.validate().map_err(SpmError::Workflow)?;
+        let limits = safety.limits().map_err(SpmError::Workflow)?;
+        let check: Option<Box<dyn ContactCheck>> = match safety.contact_check {
+            ContactSignal::FreqShift => Some(match freq_shift {
+                Some(signal) => Box::new(FreqShiftContact::new(signal)),
+                None => Box::new(NoSignal("freq_shift")),
+            }),
+            ContactSignal::Current => Some(match current {
+                Some(signal) => Box::new(CurrentContact::new(
+                    signal,
+                    safety.contact_current_a.unwrap_or(f64::NAN),
+                )?),
+                None => Box::new(NoSignal("current")),
+            }),
+            ContactSignal::None => None,
+        };
+        self.set_limits(limits, safety.z_toward_surface);
+        self.set_contact_check(check);
+        Ok(())
     }
 
     /// How to look for contact; `None` for a machine that does not.
     pub fn set_contact_check(&mut self, check: Option<Box<dyn ContactCheck>>) {
         self.contact_check = check;
-        self.state.contact_suspected = None;
+        self.state.contact = self.no_contact_reading();
+    }
+
+    /// What the rules hold commands to, and which way Z counts.
+    pub fn set_limits(&mut self, limits: Limits, toward: TowardSurface) {
+        self.rules = rules::standard(&limits, toward);
+        (self.limits, self.toward) = (limits, toward);
+    }
+
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    /// Whether a rule's no is an error. Off until a routine starts.
+    pub fn enforce(&mut self, on: bool) {
+        if on && self.contact_check.is_none() {
+            log::warn!("Nothing checks for contact on this machine; pulses are fired regardless");
+        }
+        self.enforced = on;
     }
 
     /// The state as last read back and remembered.
@@ -174,25 +253,82 @@ impl GuardedController {
 
     /// Start over, for whenever somebody else may have had the controller.
     pub fn forget(&mut self) {
-        self.state = MachineState::default();
-        self.home_backs_off = false;
+        self.state = MachineState {
+            contact: self.no_contact_reading(),
+            ..MachineState::default()
+        };
+    }
+
+    /// Say what a reading of one's own tells about contact.
+    pub fn report_contact(&mut self, in_contact: bool) {
+        self.state.contact = if in_contact {
+            Contact::Suspected
+        } else {
+            Contact::Clear
+        };
+    }
+
+    fn no_contact_reading(&self) -> Contact {
+        match self.contact_check {
+            Some(_) => Contact::Unknown,
+            None => Contact::NotChecked,
+        }
     }
 
     /// Look for contact and remember the answer. Only a broken connection is
-    /// an error.
+    /// an error. Without a check a suspicion someone reported stands.
     pub fn check_contact(&mut self) -> Result<Contact> {
         let Some(check) = &self.contact_check else {
-            return Ok(Contact::NotChecked);
+            if self.state.contact != Contact::Suspected {
+                self.state.contact = Contact::NotChecked;
+            }
+            return Ok(self.state.contact);
         };
-        let found = check.in_contact(&mut *self.inner);
-        self.state.contact_suspected = found.as_ref().ok().copied();
-        match found {
-            Ok(true) => Ok(Contact::Suspected),
-            Ok(false) => Ok(Contact::Clear),
-            Err(e) if e.is_connection_error() => Err(e),
+        self.state.contact = match check.in_contact(&mut *self.inner) {
+            Ok(true) => Contact::Suspected,
+            Ok(false) => Contact::Clear,
+            Err(e) if e.is_connection_error() => {
+                self.state.contact = Contact::Unknown;
+                return Err(e);
+            }
             Err(e) => {
                 log::warn!("Contact check '{}' cannot tell: {e}", check.name());
-                Ok(Contact::Unknown)
+                Contact::Unknown
+            }
+        };
+        Ok(self.state.contact)
+    }
+
+    /// Whether the rules let `command` through, going by the machine as it is
+    /// now. Asked before every command that could cost the tip; a routine can
+    /// ask ahead.
+    pub fn ask(&mut self, command: Command) -> Result<()> {
+        self.ask_with(|_| command)
+    }
+
+    /// [`ask`](Self::ask), for a command that depends on the state.
+    fn ask_with(&mut self, describe: impl FnOnce(&MachineState) -> Command) -> Result<()> {
+        // The PLL stays out of it: a rule goes by contact, which has its own
+        // reading below.
+        self.refresh(None)?;
+        let command = describe(&self.state);
+        let goes_by_contact = matches!(
+            command,
+            Command::Pulse { .. } | Command::Dip { .. } | Command::FeedbackOff
+        );
+        if goes_by_contact && self.check_contact()? == Contact::Unknown {
+            // One bad reading is no reason to end a run.
+            self.check_contact()?;
+        }
+        match self.rules.check(&command, &self.state) {
+            Ok(()) => Ok(()),
+            Err(refusal) if self.enforced => {
+                log::error!("{refusal}");
+                Err(refusal.into())
+            }
+            Err(refusal) => {
+                log::warn!("A routine would not be allowed this: {refusal}");
+                Ok(())
             }
         }
     }
@@ -214,6 +350,31 @@ impl GuardedController {
     }
 }
 
+/// What the tip shaper does to the tip: it moves Z twice, the second time
+/// from where the first left it, and holds up to two voltages meanwhile.
+fn dip_of(config: &TipShaperConfig, toward: TowardSurface) -> Command {
+    let first = f64::from(config.tip_lift_m);
+    let second = first + f64::from(config.lift_height_m);
+    let depth_m = match toward {
+        TowardSurface::Increasing => first.max(second),
+        TowardSurface::Decreasing => -first.min(second),
+    };
+    let during = if config.change_bias {
+        config.bias_v
+    } else {
+        0.0
+    };
+    let peak_bias_v = [during, config.bias_lift_v]
+        .map(f64::from)
+        .into_iter()
+        .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+        .unwrap_or_default();
+    Command::Dip {
+        depth_m,
+        peak_bias_v,
+    }
+}
+
 // Most methods of the trait have a default, and one left out here would
 // compile and quietly cut the controller behind it off.
 #[deny(clippy::missing_trait_methods)]
@@ -227,6 +388,7 @@ impl SpmController for GuardedController {
     }
 
     fn load_settings(&mut self, path: &Path) -> Result<()> {
+        self.ask(Command::LoadSettings)?;
         self.forget();
         self.inner.load_settings(path)
     }
@@ -238,6 +400,12 @@ impl SpmController for GuardedController {
         z_hold: bool,
         absolute: bool,
     ) -> Result<()> {
+        self.ask_with(|state| Command::Pulse {
+            volts: match (absolute, state.bias_v) {
+                (true, _) => voltage,
+                (false, bias_v) => bias_v.unwrap_or(f64::NAN) + voltage,
+            },
+        })?;
         self.tip_changed();
         self.inner.bias_pulse(voltage, width, z_hold, absolute)
     }
@@ -248,6 +416,7 @@ impl SpmController for GuardedController {
         wait: bool,
         timeout: Duration,
     ) -> Result<()> {
+        self.ask(dip_of(config, self.toward))?;
         self.tip_changed();
         self.inner.tip_shaper(config, wait, timeout)
     }
@@ -260,6 +429,7 @@ impl SpmController for GuardedController {
     }
 
     fn auto_approach(&mut self, wait: bool, timeout: Duration) -> Result<()> {
+        self.ask(Command::Approach)?;
         let result = self.inner.auto_approach(wait, timeout);
         // It may have taken coarse steps, so the old height goes.
         self.state.moved_away(match (&result, wait) {
@@ -287,12 +457,13 @@ impl SpmController for GuardedController {
 
     fn set_z_home(&mut self, mode: ZHomeMode, position: f64) -> Result<()> {
         let result = self.inner.set_z_home(mode, position);
-        self.home_backs_off =
-            result.is_ok() && matches!(mode, ZHomeMode::Relative) && position > 0.0;
+        self.state.home_backs_off =
+            Some(result.is_ok() && matches!(mode, ZHomeMode::Relative) && position > 0.0);
         result
     }
 
     fn go_z_home(&mut self) -> Result<()> {
+        self.ask(Command::GoHome)?;
         let result = self.inner.go_z_home();
         let to = match self.state.engagement {
             Some(Engagement::Engaged | Engagement::Homed) => Some(Engagement::Homed),
@@ -300,11 +471,12 @@ impl SpmController for GuardedController {
             Some(Engagement::Approaching) | None => None,
         };
         self.state
-            .moved(to.filter(|_| result.is_ok() && self.home_backs_off));
+            .moved(to.filter(|_| result.is_ok() && self.state.home_backs_off == Some(true)));
         result
     }
 
     fn set_z_position(&mut self, z_m: f64) -> Result<()> {
+        self.ask(Command::MoveZ { z_m })?;
         let result = self.inner.set_z_position(z_m);
         let still = self.state.engagement.filter(|e| *e == Engagement::Engaged);
         self.state.moved(still);
@@ -318,6 +490,11 @@ impl SpmController for GuardedController {
     }
 
     fn set_controller_enabled(&mut self, id: ControllerId, on: bool) -> Result<()> {
+        match (id, on) {
+            (ControllerId::Z, true) => self.ask(Command::FeedbackOn)?,
+            (ControllerId::Z, false) => self.ask(Command::FeedbackOff)?,
+            _ => {}
+        }
         let result = self.inner.set_controller_enabled(id, on);
         if id == ControllerId::Z && on {
             // The loop pulls the tip in, which from home is a short way and
@@ -343,18 +520,60 @@ impl SpmController for GuardedController {
     }
 
     fn move_motor(&mut self, direction: MotorDirection, steps: u16, wait: bool) -> Result<()> {
+        // Which Z direction approaches is the wiring's, unknown here, so
+        // either counts as the way in.
+        let steps_i = i32::from(steps);
+        let (x, y, z) = match direction {
+            MotorDirection::XPlus => (steps_i, 0, 0),
+            MotorDirection::XMinus => (-steps_i, 0, 0),
+            MotorDirection::YPlus => (0, steps_i, 0),
+            MotorDirection::YMinus => (0, -steps_i, 0),
+            MotorDirection::ZPlus | MotorDirection::ZMinus => (0, 0, steps_i),
+        };
+        self.ask(Command::CoarseMove { x, y, z })?;
         self.stepped();
         self.inner.move_motor(direction, steps, wait)
     }
 
     fn move_motor_3d(&mut self, displacement: MotorDisplacement, wait: bool) -> Result<()> {
+        self.ask(Command::CoarseMove {
+            x: displacement.x.into(),
+            y: displacement.y.into(),
+            z: displacement.z.into(),
+        })?;
         self.stepped();
         self.inner.move_motor_3d(displacement, wait)
     }
 
     fn move_motor_closed_loop(&mut self, target: Position3D, mode: MovementMode) -> Result<()> {
+        self.ask(Command::CoarseMoveTo)?;
         self.stepped();
         self.inner.move_motor_closed_loop(target, mode)
+    }
+
+    // -- Asked about --
+
+    fn set_bias(&mut self, voltage: f64) -> Result<()> {
+        self.ask(Command::SetBias { volts: voltage })?;
+        self.inner.set_bias(voltage)
+    }
+
+    fn set_z_setpoint(&mut self, setpoint: f64) -> Result<()> {
+        self.ask(Command::SetZSetpoint { setpoint })?;
+        self.inner.set_z_setpoint(setpoint)
+    }
+
+    fn write_controller(&mut self, id: ControllerId, params: &ControllerParams) -> Result<()> {
+        if let ControllerParams::Z(z) = params {
+            self.ask(Command::SetZSetpoint {
+                setpoint: z.setpoint,
+            })?;
+            // An empty name leaves the loop on what it has.
+            if !z.active.is_empty() && self.state.loop_input != Some(z.input()) {
+                self.ask(Command::SwitchLoopInput)?;
+            }
+        }
+        self.inner.write_controller(id, params)
     }
 
     // -- Passed on --
@@ -399,14 +618,6 @@ impl SpmController for GuardedController {
         self.inner.get_bias()
     }
 
-    fn set_bias(&mut self, voltage: f64) -> Result<()> {
-        self.inner.set_bias(voltage)
-    }
-
-    fn set_z_setpoint(&mut self, setpoint: f64) -> Result<()> {
-        self.inner.set_z_setpoint(setpoint)
-    }
-
     fn z_position(&mut self) -> Result<f64> {
         self.inner.z_position()
     }
@@ -421,10 +632,6 @@ impl SpmController for GuardedController {
 
     fn controller_enabled(&mut self, id: ControllerId) -> Result<bool> {
         self.inner.controller_enabled(id)
-    }
-
-    fn write_controller(&mut self, id: ControllerId, params: &ControllerParams) -> Result<()> {
-        self.inner.write_controller(id, params)
     }
 
     fn get_position(&mut self, wait_for_newest: bool) -> Result<Position> {

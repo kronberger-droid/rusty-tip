@@ -46,7 +46,8 @@ use parking_lot::Mutex;
 use nanonis_rs::motor::MotorGroup;
 
 use crate::action::signals::{MAX_POLLED_SAMPLES, compute_stability_metrics};
-use crate::config::{AppConfig, NanonisConfig, TcpChannelMapping};
+use crate::config::{AppConfig, NanonisConfig, SafetyConfig, TcpChannelMapping};
+use crate::control::Limits;
 use crate::event::{ChannelForwarder, Event, EventBus, EventEmitter, FileLogger, Observer};
 use crate::experiment_log::{ControllerFacts, LogEvent, RunHeader, ToolSchema};
 use crate::guarded::GuardedController;
@@ -84,6 +85,8 @@ pub struct NanonisBackend {
     pub tcp_channel_mapping: Vec<TcpChannelMapping>,
     /// Which coarse motor to drive, and which way along Z approaches.
     pub motor: CoarseMotor,
+    /// How contact is noticed, and the limits.
+    pub safety: SafetyConfig,
 }
 
 impl Default for NanonisBackend {
@@ -97,6 +100,7 @@ impl Default for NanonisBackend {
             settings_file: None,
             tcp_channel_mapping: Vec::new(),
             motor: CoarseMotor::default(),
+            safety: SafetyConfig::default(),
         }
     }
 }
@@ -119,6 +123,7 @@ impl NanonisBackend {
             settings_file: config.nanonis.settings_file.as_ref().map(PathBuf::from),
             tcp_channel_mapping: config.tcp_channel_mapping.clone().unwrap_or_default(),
             motor: motor_of(&config.nanonis),
+            safety: config.safety.clone(),
         }
     }
 
@@ -138,6 +143,7 @@ impl NanonisBackend {
             (!self.tcp_channel_mapping.is_empty()).then(|| self.tcp_channel_mapping.clone());
         config.nanonis.motor_group = self.motor.group_number();
         config.nanonis.motor_z_approach = self.motor.z_approach;
+        config.safety = self.safety.clone();
     }
 }
 
@@ -427,6 +433,8 @@ impl Session {
     }
 
     fn connect_nanonis(&mut self, backend: &NanonisBackend) -> Result<(), SpmError> {
+        // Before anything is connected or loaded.
+        backend.safety.limits().map_err(SpmError::Workflow)?;
         let client = crate::NanonisClient::builder()
             .address(&backend.host)
             .port(backend.port)
@@ -466,8 +474,18 @@ impl Session {
         );
         controller.start_streaming(&registry, &stream)?;
 
-        self.install(Box::new(controller), registry, files, layout, settings);
-        Ok(())
+        self.install(
+            Box::new(controller),
+            registry,
+            files,
+            (layout, settings),
+            &backend.safety,
+        )
+    }
+
+    /// What the rules hold a routine to; `None` without a connection.
+    pub fn limits(&self) -> Option<&Limits> {
+        self.conn.as_ref().map(|conn| conn.controller.limits())
     }
 
     /// Connect with a controller and registry built elsewhere, loading
@@ -481,8 +499,8 @@ impl Session {
     ) -> Result<(), SpmError> {
         self.disconnect();
         let (layout, settings) = load_presets(&mut *controller, &files, "connect")?;
-        self.install(controller, registry, files, layout, settings);
-        Ok(())
+        let safety = SafetyConfig::default();
+        self.install(controller, registry, files, (layout, settings), &safety)
     }
 
     fn install(
@@ -490,18 +508,21 @@ impl Session {
         mut controller: Box<dyn SpmController>,
         registry: SignalRegistry,
         files: PresetFiles,
-        layout: Option<PresetLoad>,
-        settings: Option<PresetLoad>,
-    ) {
+        (layout, settings): (Option<PresetLoad>, Option<PresetLoad>),
+        safety: &SafetyConfig,
+    ) -> Result<(), SpmError> {
         let facts = ControllerFacts::gather(&mut *controller, Some(&registry));
         let readouts = READOUT_NAMES
             .iter()
             .filter_map(|key| registry.get_by_name(key).map(|s| (key, s)))
             .map(|(key, s)| (*key, s.name.clone(), s.signal_index()))
             .collect();
+        let signal = |key: &str| registry.get_by_name(key).map(|s| s.signal_index());
+        let mut controller = GuardedController::new(controller);
+        controller.configure(safety, signal("freq shift"), signal("current"))?;
         self.poisoned = false;
         self.conn = Some(Connection {
-            controller: GuardedController::new(controller),
+            controller,
             registry,
             files,
             facts,
@@ -509,6 +530,7 @@ impl Session {
             layout,
             readouts,
         });
+        Ok(())
     }
 
     /// Stop the stream and drop the controller. A no-op when disconnected.

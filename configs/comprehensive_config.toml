@@ -56,6 +56,19 @@ control_ports = [6501, 6502, 6503, 6504]
 # # motor_z_approach = "minus"  # Alternative: Z- approaches, Z+ retracts
 
 # =============================================================================
+# SAFETY
+# =============================================================================
+# What the rules go by, whichever routine runs on this machine.
+[safety]
+# What tells contact, read before every pulse: "freq_shift" (AFM), "current"
+# (STM) or "none". A pulse in contact is refused; with "none" nothing looks.
+contact_check = "freq_shift"
+# contact_current_a = 5e-9      # for "current", under what the preamp can report
+# Which way Z goes toward the surface.
+z_toward_surface = "decreasing"
+# limits_file = "limits.toml"   # bounds on bias, pulses, setpoint, dips, steps
+
+# =============================================================================
 # DATA ACQUISITION SETTINGS
 # =============================================================================
 [data_acquisition]
@@ -188,9 +201,10 @@ stable_tip_allowed_change = 0.5
 # Bias voltage range for stability sweep (lower, upper) in V
 # IMPORTANT: Must be positive magnitude-only values
 # The polarity_mode setting below controls the actual sign
-bias_range = [0.01, 2.0]
-# bias_range = [0.01, 1.0]  # Alternative: Smaller range
-# bias_range = [0.01, 3.0]  # Alternative: Larger range
+bias_range = [0.2, 2.0]
+# Not below 0.1 V while the Z loop regulates on current
+# bias_range = [0.2, 1.0]   # Alternative: Smaller range
+# bias_range = [0.2, 3.0]   # Alternative: Larger range
 # bias_range = [0.5, 2.5]   # Alternative: Start further from zero
 
 # Number of steps in the bias sweep

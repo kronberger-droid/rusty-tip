@@ -75,6 +75,10 @@ impl Routine for LoadAndLeave {
     }
 
     fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError> {
+        // Settings are only loaded with the tip off the surface.
+        rt.bias()?.set(0.5)?;
+        rt.z()?.auto_approach()?;
+        rt.z()?.go_home()?;
         rt.presets()?.load_settings(&self.settings)?;
         Ok(Outcome::Completed)
     }

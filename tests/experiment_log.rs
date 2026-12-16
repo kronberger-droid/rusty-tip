@@ -115,6 +115,7 @@ fn composite_actions_log_their_steps_one_level_deeper_with_params() {
             "one_approach"
         }
         fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError> {
+            rt.bias()?.set(0.5)?;
             // No landing gate: the fallback with two auto-approaches.
             rt.z()?
                 .calibrated_approach_within(std::time::Duration::from_secs(7), None)?;

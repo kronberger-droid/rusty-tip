@@ -94,6 +94,7 @@ const MARKER_RADIUS: f32 = 2.5;
 /// the file had it.
 const CONNECTION_SECTIONS: &[&str] = &[
     "nanonis",
+    "safety",
     "data_acquisition",
     "experiment_logging",
     "console",

@@ -7,8 +7,8 @@ use crate::config::{AppConfig, TipPrepConfig};
 use crate::controller_types::BiasSweepPolarity;
 use crate::controllers::{ApplyPreset, ControllerId, PresetStore, TomlPresetStore};
 use crate::event::{Event, EventBus};
-use crate::guarded::GuardedController;
-use crate::machine_state::{PLL_LOOPS, railed, require_pll_loops};
+use crate::guarded::{GuardedController, shift_in_contact};
+use crate::machine_state::{Command, PLL_LOOPS, Refusal, require_pll_loops};
 use crate::routine::{
     Cycles, ExitPolicy, LandingGate, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
     StableReadSpec, ZHome, run_routine,
@@ -89,13 +89,10 @@ pub fn run_tip_prep(
         freq_shift,
         current,
     } = params;
+    let mut controller = GuardedController::new(controller);
+    controller.configure(&config.safety, Some(freq_shift), Some(current))?;
     let mut routine = TipPrep::new(config, freq_shift, current);
-    run_routine(
-        &mut GuardedController::new(controller),
-        events,
-        shutdown,
-        &mut routine,
-    )
+    run_routine(&mut controller, events, shutdown, &mut routine)
 }
 
 // ============================================================================
@@ -251,7 +248,7 @@ impl<'a> TipPrep<'a> {
                 .read_stable(self.freq_shift, &self.read_spec)?;
 
             // Before the gates: a rail that jitters a little passes them.
-            if guarded && self.in_contact(&read) {
+            if guarded && self.in_contact(rt, &read) {
                 contacts += 1;
                 log::warn!(
                     "Tip in contact at {contacts} site(s) in a row: frequency shift {:.3} Hz{}",
@@ -315,9 +312,12 @@ impl<'a> TipPrep<'a> {
 
     /// Whether a frequency shift says the PLL has lost the resonance, with
     /// the tip on the surface most likely by touching it: the shift sits at
-    /// the PLL's limit, or is one exact value over and over.
-    fn in_contact(&self, read: &StableRead) -> bool {
-        read.frozen || self.pll_limit_hz.is_some_and(|hz| railed(read.value, hz))
+    /// the PLL's limit, or is one exact value over and over. The controller
+    /// is told, since a machine may have no check of its own.
+    fn in_contact(&self, rt: &mut Rt, read: &StableRead) -> bool {
+        let found = shift_in_contact(read.value, read.frozen, self.pll_limit_hz);
+        rt.guard().report_contact(found);
+        found
     }
 
     /// Read the PLL's limit, and say what contact will be judged by.
@@ -409,7 +409,23 @@ impl<'a> TipPrep<'a> {
             ..self.read_spec.clone()
         };
         let read = rt.signals()?.read_stable(self.freq_shift, &one_batch)?;
-        Ok(!self.in_contact(&read))
+        Ok(!self.in_contact(rt, &read))
+    }
+
+    /// Have the rules look at what the run is bound to do later, so a config
+    /// that cannot work ends now and not at the first stability check.
+    fn ask_ahead(&self, rt: &mut Rt) -> Result<(), SpmError> {
+        let stability = &self.config.tip_prep.stability;
+        if stability.check_stability {
+            for plan in build_sweep_plans(&self.config.tip_prep) {
+                let (from, to) = plan.bias_range;
+                let last = to - (to - from) / f64::from(stability.bias_steps.max(1));
+                for volts in [from, last] {
+                    rt.guard().ask(Command::SetBias { volts })?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The method's hardest pulse, where the tip is now. Returns it as fired.
@@ -901,6 +917,17 @@ impl Routine for TipPrep<'_> {
         }
 
         log::info!("Initializing...");
+        let hardest = Command::Pulse {
+            volts: self.config.pulse_method.max_voltage(),
+        };
+        rt.guard()
+            .limits()
+            .allow(&hardest)
+            .map_err(|reason| Refusal {
+                rule: "limits".into(),
+                reason,
+                command: hardest,
+            })?;
         self.read_pll_limit(rt)?;
         rt.bias()?.set(self.config.tip_prep.initial_bias_v)?;
         rt.z()?
@@ -908,6 +935,8 @@ impl Routine for TipPrep<'_> {
         self.apply_z_preset(rt)?;
         rt.z()?
             .calibrated_approach_within(self.approach_timeout(), Some(self.landing.clone()))?;
+
+        self.ask_ahead(rt)?;
 
         // Clear the stream buffer to discard stale pre-approach data
         let timing = &self.config.tip_prep.timing;

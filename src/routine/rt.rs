@@ -104,6 +104,12 @@ impl<'a> Rt<'a> {
         self.controller
     }
 
+    /// The controller as what it is, for what is known about the tip and for
+    /// asking the rules ahead.
+    pub fn guard(&mut self) -> &mut GuardedController {
+        self.controller
+    }
+
     /// The bare controller and the event bus together, for a library call
     /// that writes the controller and reports what it did itself, such as
     /// applying a controller preset.

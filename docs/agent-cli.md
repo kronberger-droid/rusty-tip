@@ -119,17 +119,18 @@ A malformed command line is a `bad_request` reply too; only `--help` and `--vers
 Every command declares whether it acts.
 A server started read-only, which the workbench is by default, refuses those with `read_only` before anything reaches the controller, so an agent can be handed a connection that watches but cannot move.
 
-`serve --limits limits.toml` loads the bounds acting commands will have to stay inside.
+A limits file holds the bounds that routines, and acting commands once there are some, have to stay inside.
+The config names it as `limits_file` under `[safety]`, and `serve --limits limits.toml` goes before that.
 `status` reports them, and so does a `describe` request sent to the server, so an agent knows them up front:
 
 ```toml
-max_bias_v = 2.0          # largest bias magnitude a command may set, V
-max_pulse_v = 6.0         # largest pulse magnitude, V
-max_coarse_steps = 10     # most coarse steps per command, any axis
+max_bias_v = 2.0          # largest bias magnitude to set, V
+min_bias_v = 0.1          # smallest while the Z loop regulates on current, V
+max_pulse_v = 6.0         # largest magnitude of a pulse, or of the bias in a dip, V
+max_coarse_steps = 10     # most coarse steps at once, any axis; straight back is free
 z_setpoint = [10e-12, 1e-9]  # Z setpoint range, in the loop input's unit
+max_dip_m = 5e-10         # how far past the height the loop held, m
 ```
 
-A field left out sets no limit; a misspelt one is an error.
-
-For now only `serve` takes a limits file.
-The workbench's socket and one-shot commands will need one before the first acting command lands; until then there is nothing for limits to bound.
+A field left out sets no limit, except that `min_bias_v` is then 0.1 V and without `max_dip_m` there is no dip at all.
+A misspelt one is an error.

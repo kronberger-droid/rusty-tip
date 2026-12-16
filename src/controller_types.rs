@@ -62,7 +62,7 @@ impl Default for StabilityConfig {
         Self {
             check_stability: true,
             stable_tip_allowed_change: 0.2,
-            bias_range: (0.01, 2.0), // Strictly positive range
+            bias_range: (0.2, 2.0), // Strictly positive range
             bias_steps: 1000,
             step_period_ms: 200,
             polarity_mode: BiasSweepPolarity::Both,

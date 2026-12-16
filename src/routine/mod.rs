@@ -247,6 +247,11 @@ pub trait Routine {
 /// error mid-routine never leaves the tip engaged on the surface. A shutdown
 /// request surfaces as `Ok(Outcome::StoppedByUser)`, never as an error.
 ///
+/// While the routine runs, the [rules](crate::rules) are enforced: a command
+/// one of them refuses is not sent, and comes back as
+/// [`SpmError::Refused`]. A routine that ends with it withdraws the tip
+/// whatever its exit policy says.
+///
 /// "Regardless" includes panics: the routine runs inside
 /// [`catch_unwind`](panic::catch_unwind), so a panicking routine is cleaned
 /// up before the panic is re-raised unchanged. This relies on the unwinding
@@ -265,6 +270,7 @@ pub fn run_routine(
     let started = Instant::now();
     controller.prepare()?;
 
+    controller.enforce(true);
     let setup = routine.run_setup();
     let mut rt = Rt::new(&mut *controller, events, shutdown);
     let mut safe_tip_before = None;
@@ -272,6 +278,7 @@ pub fn run_routine(
         // The run never started: put back what was touched and report.
         log::error!("Run setup failed: {e}");
         restore_safe_tip(&mut rt, safe_tip_before.take());
+        controller.enforce(false);
         controller.teardown();
         events.emit(Event::run_finished(
             "error",
@@ -305,7 +312,14 @@ pub fn run_routine(
             Err(e) => log::warn!("Cleanup reconnect failed: {e}"),
         }
     }
-    match routine.exit_policy() {
+    let exit = match (&caught, routine.exit_policy()) {
+        // A refusal means the tip is not where the routine took it to be.
+        (Ok(Err(SpmError::Refused(_))), ExitPolicy::LeaveInPlace) => {
+            ExitPolicy::Withdraw { retract_steps: 0 }
+        }
+        (_, exit) => exit,
+    };
+    match exit {
         ExitPolicy::Withdraw { retract_steps } => {
             match rt.z() {
                 Ok(mut z) => {
@@ -339,6 +353,7 @@ pub fn run_routine(
         events.emit(Event::typed(&StreamDumpEvent { stream }));
     }
     restore_safe_tip(&mut rt, safe_tip_before.take());
+    controller.enforce(false);
     controller.teardown();
     log::info!("Cleanup complete");
 

@@ -21,7 +21,7 @@
 //! socket or `rusty-tip serve`, which keep the connection between commands.
 //! `--one-shot` connects for the one command instead and disconnects after.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -105,7 +105,8 @@ enum Command {
         /// Refuse every request that can change the instrument.
         #[arg(long)]
         read_only: bool,
-        /// Bounds acting requests have to stay inside, as TOML.
+        /// Bounds that routines and acting requests have to stay inside, as
+        /// TOML. In place of the config's `safety.limits_file`.
         #[arg(long)]
         limits: Option<PathBuf>,
     },
@@ -180,24 +181,32 @@ fn run(cli: &Cli, request: Request) -> Reply {
     }
     // One command reads; loading the config's layout and settings files
     // would change the instrument to answer it.
-    let mut session = match connect(cli, false) {
+    let mut session = match connect(cli, false, None) {
         Ok(session) => session,
         Err(reply) => return reply,
     };
-    let reply = execute(Target::Local(&mut session), &request, &Serving::default());
+    let serving = Serving {
+        limits: session.limits().cloned().unwrap_or_default(),
+        ..Serving::default()
+    };
+    let reply = execute(Target::Local(&mut session), &request, &serving);
     session.disconnect();
     reply
 }
 
 /// What `--config` or `--mock` names, connected; with `presets`, loading
-/// the config's layout and settings files as the workbench does.
-fn connect(cli: &Cli, presets: bool) -> Result<Session, Reply> {
+/// the config's layout and settings files as the workbench does. `limits`
+/// goes before the config's limits file.
+fn connect(cli: &Cli, presets: bool, limits: Option<&Path>) -> Result<Session, Reply> {
     let backend = if cli.mock {
         Backend::Mock
     } else if let Some(path) = &cli.config {
         let config = load_config(path)
             .map_err(|e| Reply::err(ErrorKind::BadRequest, format!("{}: {e}", path.display())))?;
         let mut backend = NanonisBackend::from_config(&config);
+        if let Some(path) = limits {
+            backend.safety.limits_file = Some(path.display().to_string());
+        }
         if !presets {
             backend.layout_file = None;
             backend.settings_file = None;
@@ -217,9 +226,9 @@ fn connect(cli: &Cli, presets: bool) -> Result<Session, Reply> {
 }
 
 /// The headless server: connect, listen, and wait for Ctrl+C.
-fn serve(cli: &Cli, read_only: bool, limits: Option<&std::path::Path>) -> Reply {
-    let limits = match limits.map(Limits::load).transpose() {
-        Ok(limits) => limits.unwrap_or_default(),
+fn serve(cli: &Cli, read_only: bool, limits: Option<&Path>) -> Reply {
+    let given = match limits.map(Limits::load).transpose() {
+        Ok(given) => given,
         Err(e) => return Reply::err(ErrorKind::BadRequest, e),
     };
     if let Err(e) = server::check_loopback(&cli.addr) {
@@ -236,10 +245,14 @@ fn serve(cli: &Cli, read_only: bool, limits: Option<&std::path::Path>) -> Reply 
             );
         }
     };
-    let session = match connect(cli, true) {
+    let session = match connect(cli, true, limits) {
         Ok(session) => session,
         Err(reply) => return reply,
     };
+    // The mock takes no config, so a file given with it is only reported.
+    let limits = given
+        .or_else(|| session.limits().cloned())
+        .unwrap_or_default();
     let handle = session::spawn_with(session);
     // Nothing here shows the session's updates, but the thread sends them
     // all the same, the stream ten times a second: read them away.

@@ -12,11 +12,13 @@
 //! Every fact is an `Option`, and `None` means *unknown*, never *fine*: a
 //! rule or requirement that needs an unknown fact refuses.
 //!
-//! Nothing in the library enforces this yet. These are the types, and a
-//! [`RuleSet`] to ask.
+//! [`GuardedController`](crate::guarded::GuardedController) keeps the state
+//! and asks the rules before it sends a command; [`rules`](crate::rules) has
+//! the ones the library comes with.
 
 use std::fmt;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::controllers::{ControllerId, ControllerParams, ZLoopInput};
@@ -33,15 +35,15 @@ pub(crate) const PLL_LOOPS: [ControllerId; 2] = [
     ControllerId::PllPhase { modulator: 1 },
 ];
 
-/// Which way the Z signal counts. It differs between instruments, and a
-/// depth taken with the wrong one turns a limit into a crash, so nothing here
-/// assumes one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Which way the Z signal counts. It can differ between instruments, and a
+/// depth taken with the wrong one turns a limit into a crash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TowardSurface {
     /// Z grows as the tip nears the surface.
     Increasing,
     /// Z falls as the tip nears the surface.
+    #[default]
     Decreasing,
 }
 
@@ -69,6 +71,19 @@ pub enum Engagement {
     /// Backed off by a relative Z home, still within reach of the loop.
     Homed,
     Withdrawn,
+}
+
+/// What is known about the tip touching the surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Contact {
+    Clear,
+    Suspected,
+    /// Nobody looked since the tip last moved, or the check could not tell.
+    #[default]
+    Unknown,
+    /// This machine has no check, by the operator's choice.
+    NotChecked,
 }
 
 /// What is known about the apex.
@@ -128,6 +143,8 @@ impl PllState {
 pub struct MachineState {
     // Read back by `refresh`.
     pub feedback: Option<Feedback>,
+    /// What the Z loop regulates on, or would if it were on.
+    pub loop_input: Option<ZLoopInput>,
     pub bias_v: Option<f64>,
     pub scan_running: Option<bool>,
     pub pll: Option<PllState>,
@@ -138,7 +155,9 @@ pub struct MachineState {
     /// counts from. Gone after a withdraw, an approach or a coarse step.
     pub last_feedback_z_m: Option<f64>,
     pub engagement: Option<Engagement>,
-    pub contact_suspected: Option<bool>,
+    pub contact: Contact,
+    /// Whether Z home was last set to back off from wherever the tip is.
+    pub home_backs_off: Option<bool>,
     pub tip: Option<TipCondition>,
 }
 
@@ -154,15 +173,18 @@ impl MachineState {
         freq_shift: Option<SignalIndex>,
     ) -> Result<(), SpmError> {
         (self.feedback, self.bias_v, self.scan_running) = (None, None, None);
-        (self.pll, self.z_m) = (None, None);
+        (self.pll, self.z_m, self.loop_input) = (None, None, None);
 
-        let feedback = match known(controller.z_controller_status())? {
-            Some(status) => {
-                self.saw_z_status(status);
-                known(read_feedback(controller, status))?.flatten()
-            }
-            None => None,
-        };
+        let status = known(controller.z_controller_status())?;
+        if let Some(status) = status {
+            self.saw_z_status(status);
+        }
+        let z_loop = known(controller.read_controller(ControllerId::Z))?;
+        let z_loop = z_loop.and_then(|reading| match reading.params {
+            ControllerParams::Z(params) => Some((params.input(), params.setpoint)),
+            _ => None,
+        });
+        let feedback = status.and_then(|status| feedback_of(status, z_loop));
         let bias_v = known(controller.get_bias())?;
         let scan_running = known(controller.scan_status())?;
         let pll = match freq_shift {
@@ -173,6 +195,7 @@ impl MachineState {
 
         (self.feedback, self.bias_v, self.scan_running) = (feedback, bias_v, scan_running);
         (self.pll, self.z_m) = (pll, z_m);
+        self.loop_input = z_loop.map(|(input, _)| input);
         let landed = self.engagement != Some(Engagement::Approaching);
         if landed && matches!(self.feedback, Some(Feedback::On { .. })) && z_m.is_some() {
             self.last_feedback_z_m = z_m;
@@ -195,8 +218,8 @@ impl MachineState {
     }
 
     pub(crate) fn contact_is_stale(&mut self) {
-        if self.contact_suspected == Some(false) {
-            self.contact_suspected = None;
+        if self.contact == Contact::Clear {
+            self.contact = Contact::Unknown;
         }
     }
 
@@ -240,24 +263,15 @@ fn known<T>(read: Result<T, SpmError>) -> Result<Option<T>, SpmError> {
 }
 
 /// `None` while the loop is held or changing over.
-fn read_feedback(
-    controller: &mut dyn SpmController,
-    status: ZControllerStatus,
-) -> Result<Option<Feedback>, SpmError> {
-    Ok(match status {
-        ZControllerStatus::On => match controller.read_controller(ControllerId::Z)?.params {
-            ControllerParams::Z(params) => Some(Feedback::On {
-                input: params.input(),
-                setpoint: params.setpoint,
-            }),
-            _ => None,
-        },
+fn feedback_of(status: ZControllerStatus, z_loop: Option<(ZLoopInput, f64)>) -> Option<Feedback> {
+    match status {
+        ZControllerStatus::On => z_loop.map(|(input, setpoint)| Feedback::On { input, setpoint }),
         // A tripped safe-tip has switched the loop off.
         ZControllerStatus::Off | ZControllerStatus::SafeTip => Some(Feedback::Off),
         ZControllerStatus::Hold
         | ZControllerStatus::SwitchingOff
         | ZControllerStatus::Withdrawing => None,
-    })
+    }
 }
 
 fn read_pll(
@@ -297,7 +311,8 @@ impl Requirement {
             Self::FeedbackOn => matches!(state.feedback, Some(Feedback::On { .. })),
             Self::Engaged => state.engagement == Some(Engagement::Engaged),
             Self::Withdrawn => state.engagement == Some(Engagement::Withdrawn),
-            Self::NoContact => state.contact_suspected == Some(false),
+            // Without a check the operator answers for this.
+            Self::NoContact => matches!(state.contact, Contact::Clear | Contact::NotChecked),
             Self::PllOk => state.pll.is_some_and(|pll| pll.ok()),
             Self::ScanIdle => state.scan_running == Some(false),
             Self::TipSharp => state.tip == Some(TipCondition::Sharp),
@@ -314,6 +329,7 @@ pub enum Command {
     SetBias {
         volts: f64,
     },
+    /// `volts` is what the tip ends up at, not a step from the bias.
     Pulse {
         volts: f64,
     },
@@ -322,6 +338,14 @@ pub enum Command {
         setpoint: f64,
     },
     FeedbackOff,
+    /// The loop takes the tip to wherever its setpoint is met.
+    FeedbackOn,
+    /// Make the Z loop regulate on another signal.
+    SwitchLoopInput,
+    /// Anything may be in a settings file.
+    LoadSettings,
+    /// Go to Z home, with the loop off.
+    GoHome,
     /// Place the tip at a Z with the loop off.
     MoveZ {
         z_m: f64,
@@ -342,6 +366,8 @@ pub enum Command {
         y: i32,
         z: i32,
     },
+    /// Coarse steps to a position, however many it takes.
+    CoarseMoveTo,
 }
 
 /// One thing that must never be done to the tip.
@@ -436,7 +462,7 @@ mod tests {
         let mut controller = mock().build();
         let mut state = MachineState {
             tip: Some(TipCondition::Sharp),
-            contact_suspected: Some(false),
+            contact: Contact::Clear,
             ..Default::default()
         };
         state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
