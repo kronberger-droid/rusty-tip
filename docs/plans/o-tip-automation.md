@@ -1,0 +1,79 @@
+# Plan: the O-tip automation, in what order and by whom
+
+> **Plan, not built.** Agreed on 2026-12-16.
+> The routine itself is in [o-tip-pickup.md](o-tip-pickup.md); where the two differ, this page is newer.
+
+The goal is the whole chain unattended, first on the mock: tip preparation, pickup, a judgement from the first scan lines, and a close-up of the result.
+Labels come afterwards, by hand: a good fingerprint is one with good resolution.
+
+## Decisions
+
+**Contact.**
+A frequency shift within 2 % of the PLL's limit, or a frozen one, is the tip in contact.
+The tip moves to a new site; after three contacts in a row it backs off a few nanometres, pulses, and the run goes on until its budget ends.
+One config switch turns the guard off.
+
+**Dip.**
+From the height the loop holds at -0.2 V and 100 pA, the tip goes 300 pm away from the surface and then 700 pm toward it, which is 400 pm past the start.
+Every miss goes 100 pm deeper, up to a limit.
+All of it is configurable.
+
+**Going on after a dip.**
+The routine goes on when there is no contact, the mean frequency shift during the scan is in range, and the scan shows periodicity.
+One in five tips rejected for another reason than contact still gets its close-up, so the set has bad examples.
+
+**Close-up.**
+The loop is off, and the tip moves nearer every few lines until the frequency shift reaches a limit.
+Every line is stored with its height.
+A multi-pass version with a fixed offset may follow.
+
+**Judge.**
+After every scan line it answers one question, is this an O tip, with the lines from before the dip in memory.
+It runs in a process of its own, so a simple score and a trained model can be swapped.
+The transformer of spm-transformer-rs is used if it beats the simple score on the labelled frames, split by session.
+
+**Rules.**
+Every command that could cost the tip is checked against the machine's state before it is sent.
+An unknown fact counts as unsafe, and a withdraw is always allowed.
+A refused command ends the routine, and the tip withdraws.
+The first rules:
+
+- no pulse and no dip while contact is suspected
+- no dip and no Z move nearer than the dip limit
+- no sideways coarse steps unless withdrawn
+- no bias, pulse or setpoint outside `Limits`, where the bias limit may depend on what the Z loop regulates on
+- no switching the loop off while the PLL is not OK
+
+The rules bound what is sent; they cannot promise that the tip survives.
+
+**Preconditions.**
+A routine lists what it needs, and that is checked before it starts.
+When only a sharp tip is missing, the job joining the routines runs tip preparation; anything else ends the run.
+
+**Two routines.**
+Tip preparation and pickup stay separate, and a job joins them.
+
+## Order
+
+The shared types come first: `machine_state`, `line_judge`, and `z_position`, `set_z_position` and `pll_limit_hz` on the controller.
+Then four parts that can go on side by side:
+
+| Part | What | Touches |
+|---|---|---|
+| A | PLL guard in tip prep, and the rules enforced on every routine | `tip_prep/`, `routine/`, `control/limits.rs` |
+| B | Mock with Cu and O images that change after a dip, and replay of frames from a local folder | `mock_controller` |
+| C | Simple score per line, and the process boundary | `line_judge` |
+| D | Search for Cu frames, then simple score against transformer | spm-transformer-rs, no code here |
+
+Then the pickup routine with its close-up, which needs A and B, and last the job that joins it to tip preparation.
+
+Safe Tip during the run and a lower landing setpoint are config options, off until tried on the instrument.
+
+## To check on the instrument
+
+- Which way Z counts: the lab notes say it grows toward the surface, the mock has it the other way round.
+  The dip depth depends on it.
+- Whether `PLL.FreqRangeGet` is the range to either side; railed readings sat at ±76.29 Hz.
+- Why Safe Tip trips when landing at 100 pA.
+
+Frames from the lab stay out of this repository, which is public.

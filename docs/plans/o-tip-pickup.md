@@ -4,6 +4,8 @@
 > What rusty-tip does today is in the rest of `docs/`.
 
 The sample is Cu(110) with CuOx added-row stripes.
+What was decided since, and the order of work, is in [o-tip-automation.md](o-tip-automation.md).
+
 The goal is a tip with a single O atom on the apex, picked up by dipping into an oxide row and then confirmed to be still sharp and symmetric.
 Today's tip preparation ([how it works](../tip-prep/algorithm.md)) becomes the first stage: "sharp and stable" is the precondition for the dip, not the end of the run.
 
