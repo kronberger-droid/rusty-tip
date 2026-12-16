@@ -49,6 +49,7 @@ use crate::action::signals::{MAX_POLLED_SAMPLES, compute_stability_metrics};
 use crate::config::{AppConfig, NanonisConfig, TcpChannelMapping};
 use crate::event::{ChannelForwarder, Event, EventBus, EventEmitter, FileLogger, Observer};
 use crate::experiment_log::{ControllerFacts, LogEvent, RunHeader, ToolSchema};
+use crate::guarded::GuardedController;
 use crate::mock_controller::{MockController, models};
 use crate::nanonis_controller::{CoarseMotor, NanonisController, NanonisSetupConfig, StreamSetup};
 use crate::routine::{LayoutLoadedEvent, Outcome, SettingsLoadedEvent, panic_message};
@@ -339,14 +340,14 @@ pub trait Job: Send {
 
 /// What a [`Job`] runs against.
 pub struct JobCx<'a> {
-    pub controller: &'a mut dyn SpmController,
+    pub controller: &'a mut GuardedController,
     pub registry: &'a SignalRegistry,
     pub events: &'a EventBus,
     pub shutdown: &'a ShutdownFlag,
 }
 
 struct Connection {
-    controller: Box<dyn SpmController>,
+    controller: GuardedController,
     registry: SignalRegistry,
     files: PresetFiles,
     facts: ControllerFacts,
@@ -500,7 +501,7 @@ impl Session {
             .collect();
         self.poisoned = false;
         self.conn = Some(Connection {
-            controller,
+            controller: GuardedController::new(controller),
             registry,
             files,
             facts,
@@ -529,14 +530,14 @@ impl Session {
     /// Load the connect-time layout and settings files again.
     pub fn reload_presets(&mut self) -> Result<(), SpmError> {
         let conn = self.connected_mut()?;
-        let (layout, settings) = load_presets(&mut *conn.controller, &conn.files, "reload")?;
+        let (layout, settings) = load_presets(&mut conn.controller, &conn.files, "reload")?;
         if layout.is_some() {
             conn.layout = layout;
         }
         if settings.is_some() {
             conn.settings = settings;
         }
-        conn.facts = ControllerFacts::gather(&mut *conn.controller, Some(&conn.registry));
+        conn.facts = ControllerFacts::gather(&mut conn.controller, Some(&conn.registry));
         Ok(())
     }
 
@@ -683,7 +684,7 @@ impl Session {
                 }
             }
         };
-        let result = read(&mut *conn.controller);
+        let result = read(&mut conn.controller);
         if let Err(e) = &result
             && e.is_connection_error()
         {
@@ -700,7 +701,7 @@ impl Session {
         f: impl FnOnce(&mut dyn SpmController, &SignalRegistry) -> Result<T, SpmError>,
     ) -> Result<T, SpmError> {
         let conn = self.connected_mut()?;
-        let result = f(&mut *conn.controller, &conn.registry);
+        let result = f(&mut conn.controller, &conn.registry);
         if let Err(e) = &result
             && e.is_connection_error()
         {
@@ -755,12 +756,14 @@ impl Session {
             conn.facts.clone(),
         )));
 
+        // Between jobs the instrument is the operator's.
+        conn.controller.forget();
         let name = job.name().to_string();
         // AssertUnwindSafe: after a panic the job is not touched again, and
         // the controller's own harness has already restored the hardware.
         let caught = panic::catch_unwind(AssertUnwindSafe(|| {
             job.run(JobCx {
-                controller: &mut *conn.controller,
+                controller: &mut conn.controller,
                 registry: &conn.registry,
                 events: &events,
                 shutdown,

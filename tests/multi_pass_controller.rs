@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use rusty_tip::action::drift::CompensateDrift;
 use rusty_tip::event::{Event, EventBus, Observer};
+use rusty_tip::guarded::GuardedController;
 use rusty_tip::mock_controller::{FaultKind, MockController};
 use rusty_tip::multi_pass::MultiPassConfig;
 use rusty_tip::routine::Rt;
@@ -25,13 +26,14 @@ fn temp(name: &str) -> PathBuf {
 
 #[test]
 fn apply_writes_loads_and_activates_in_that_order() {
-    let mut controller = MockController::builder().build();
+    let controller = MockController::builder().build();
     let obs = controller.observations();
     let path = temp("apply");
     let config = MultiPassConfig::constant_lift(SignalIndex(30), 210e-12);
 
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
     rt.multi_pass()
         .expect("the mock supports multi-pass")
@@ -68,13 +70,14 @@ impl Observer for Starts {
 
 #[test]
 fn apply_logs_the_load_and_the_switch_on_as_its_own_steps() {
-    let mut controller = MockController::builder().build();
+    let controller = MockController::builder().build();
     let path = temp("apply-log");
     let config = MultiPassConfig::constant_lift(SignalIndex(30), 210e-12);
     let starts = Starts::default();
     let mut events = EventBus::new();
     events.add_observer(Box::new(starts.clone()));
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
     rt.multi_pass()
         .unwrap()
@@ -110,7 +113,7 @@ fn activating_stops_a_running_scan() {
 
 #[test]
 fn a_load_failure_leaves_multi_pass_off() {
-    let mut controller = MockController::builder()
+    let controller = MockController::builder()
         .fail_on_call("multi_pass_load", 1, FaultKind::Protocol)
         .build();
     let obs = controller.observations();
@@ -119,6 +122,7 @@ fn a_load_failure_leaves_multi_pass_off() {
     let config = MultiPassConfig::constant_lift(SignalIndex(30), 210e-12);
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
     assert!(
         rt.multi_pass()
@@ -140,13 +144,14 @@ fn ensuring_a_channel_keeps_the_ones_already_recorded() {
     // A multi-pass run is worthless if the signal it plays back was never
     // acquired, but clobbering the operator's other channels to fix that would
     // be worse.
-    let mut controller = MockController::builder().build();
+    let controller = MockController::builder().build();
     let obs = controller.observations();
     let before = obs.lock().scan_buffer.clone();
     assert!(before.channels.contains(&SignalIndex(30)));
 
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
     let mut scan = rt.scan().unwrap();
     scan.ensure_channels(&[SignalIndex(30)]).unwrap();
@@ -173,9 +178,10 @@ fn the_harness_refuses_a_controller_without_the_capability() {
     // cannot run and nothing is written before the check.
     let mut caps = MockController::builder().build().capabilities();
     caps.remove(&Capability::MultiPass);
-    let mut controller = MockController::builder().capabilities(caps).build();
+    let controller = MockController::builder().capabilities(caps).build();
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
 
     match rt.multi_pass() {
@@ -189,12 +195,13 @@ fn compensating_drift_re_arms_a_latched_axis_before_measuring() {
     // Saturation stops the axis for good, so measuring first would fit a drift
     // that nothing is correcting. The re-arm is an off/on cycle, which is the
     // only documented way back.
-    let mut controller = MockController::builder().z_drift(Z, 2e-12, -1.0).build();
+    let controller = MockController::builder().z_drift(Z, 2e-12, -1.0).build();
     let obs = controller.observations();
     obs.lock().drift_comp.z_saturated = true;
 
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
     rt.drift()
         .expect("the mock supports drift compensation")
@@ -223,10 +230,11 @@ fn compensating_drift_re_arms_a_latched_axis_before_measuring() {
 fn measuring_drift_refuses_an_open_feedback_loop() {
     // With the loop open, Z sits where it was parked and the drift it would
     // have followed is invisible. Fitting that returns a confident zero.
-    let mut controller = MockController::builder().build();
+    let controller = MockController::builder().build();
     controller.observations().lock().z_controller_on = false;
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
     let err = rt
         .drift()
@@ -292,6 +300,7 @@ fn measuring_drift_refuses_while_a_scan_is_running() {
 
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
     let err = rt
         .drift()
@@ -326,9 +335,10 @@ fn a_burst_measures_the_drift_and_says_what_it_is_worth() {
     // a measurement like any other: zero, with an error bar, and the caller
     // decides what to make of it.
     for (drift, negligible) in [(3e-12, false), (0.0, true)] {
-        let mut controller = MockController::builder().z_drift(Z, drift, -1.0).build();
+        let controller = MockController::builder().z_drift(Z, drift, -1.0).build();
         let events = EventBus::new();
         let shutdown = ShutdownFlag::new();
+        let mut controller = GuardedController::new(Box::new(controller));
         let mut rt = Rt::new(&mut controller, &events, &shutdown);
         let estimate = rt
             .drift()
@@ -346,7 +356,7 @@ fn a_burst_measures_the_drift_and_says_what_it_is_worth() {
 fn compensation_converges_whichever_way_the_velocity_sign_runs() {
     for response in [1.0, -1.0] {
         let drift = 4e-12;
-        let mut controller = MockController::builder()
+        let controller = MockController::builder()
             .z_drift(Z, drift, response)
             .build();
         let obs = controller.observations();
@@ -354,6 +364,7 @@ fn compensation_converges_whichever_way_the_velocity_sign_runs() {
         let mut events = EventBus::new();
         events.add_observer(Box::new(roles.clone()));
         let shutdown = ShutdownFlag::new();
+        let mut controller = GuardedController::new(Box::new(controller));
         let mut rt = Rt::new(&mut controller, &events, &shutdown);
         let result = rt
             .drift()
@@ -407,12 +418,13 @@ impl Observer for StopAfterBaseline {
 
 #[test]
 fn a_stop_during_the_trial_puts_the_previous_velocity_back() {
-    let mut controller = MockController::builder().z_drift(Z, 4e-12, 1.0).build();
+    let controller = MockController::builder().z_drift(Z, 4e-12, 1.0).build();
     let obs = controller.observations();
     let vz_before = obs.lock().drift_comp.vz;
     let shutdown = ShutdownFlag::new();
     let mut events = EventBus::new();
     events.add_observer(Box::new(StopAfterBaseline(shutdown.clone())));
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
 
     let err = rt
@@ -436,13 +448,14 @@ fn a_stop_during_the_trial_puts_the_previous_velocity_back() {
 fn compensation_converges_through_measurement_noise() {
     // 20 pm of scatter per sample, five times the drift over a whole burst.
     let (drift, response) = (1e-12, -1.0);
-    let mut controller = MockController::builder()
+    let controller = MockController::builder()
         .z_drift(Z, drift, response)
         .z_drift_noise(20e-12)
         .build();
     let obs = controller.observations();
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
     let result = rt
         .drift()
@@ -459,12 +472,13 @@ fn compensation_converges_through_measurement_noise() {
 
 #[test]
 fn a_known_response_skips_the_trial() {
-    let mut controller = MockController::builder().z_drift(Z, 4e-12, -1.0).build();
+    let controller = MockController::builder().z_drift(Z, 4e-12, -1.0).build();
     let obs = controller.observations();
     let roles = BurstRoles::default();
     let mut events = EventBus::new();
     events.add_observer(Box::new(roles.clone()));
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
     let result = rt
         .drift()
@@ -489,10 +503,11 @@ fn a_known_response_skips_the_trial() {
 
 #[test]
 fn a_negligible_drift_changes_nothing() {
-    let mut controller = MockController::builder().z_drift(Z, 0.0, -1.0).build();
+    let controller = MockController::builder().z_drift(Z, 0.0, -1.0).build();
     let obs = controller.observations();
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
     let result = rt
         .drift()
@@ -512,10 +527,11 @@ fn a_channel_that_does_not_respond_is_refused_and_the_velocity_put_back() {
     // Saturated, disabled, or not wired to the piezo: the drift ignores the
     // trial. Solving against that response would produce a huge, confident
     // velocity.
-    let mut controller = MockController::builder().z_drift(Z, 4e-12, 0.0).build();
+    let controller = MockController::builder().z_drift(Z, 4e-12, 0.0).build();
     let obs = controller.observations();
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
     let err = rt
         .drift()
@@ -536,10 +552,11 @@ fn a_channel_that_does_not_respond_is_refused_and_the_velocity_put_back() {
 fn a_residual_outside_its_error_bar_is_reported_not_hidden() {
     // A response claimed twice as strong as it is halves every correction,
     // which cannot close a 4 pm/s drift in the bursts allowed.
-    let mut controller = MockController::builder().z_drift(Z, 4e-12, -1.0).build();
+    let controller = MockController::builder().z_drift(Z, 4e-12, -1.0).build();
     let obs = controller.observations();
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
     let result = rt
         .drift()
@@ -567,10 +584,11 @@ fn a_residual_outside_its_error_bar_is_reported_not_hidden() {
 fn too_few_bursts_to_get_past_the_trial_are_refused() {
     // Two bursts with the response unknown would be baseline and trial, and
     // the run would end with the trial velocity on the controller.
-    let mut controller = MockController::builder().z_drift(Z, 4e-12, -1.0).build();
+    let controller = MockController::builder().z_drift(Z, 4e-12, -1.0).build();
     let obs = controller.observations();
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut controller = GuardedController::new(Box::new(controller));
     let mut rt = Rt::new(&mut controller, &events, &shutdown);
     let err = rt
         .drift()

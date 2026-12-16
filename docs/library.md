@@ -77,13 +77,14 @@ impl Routine for PulseUntilSharp {
 }
 ```
 
-Run it with `run_routine(&mut controller, &events, &shutdown, &mut routine)`, which owns the run: `prepare()` before, the routine's `RunSetup` applied, the tip left as its `ExitPolicy` says and `teardown()` after, whatever the outcome.
+Run it with `run_routine(&mut GuardedController::new(controller), &events, &shutdown, &mut routine)`, which owns the run: `prepare()` before, the routine's `RunSetup` applied, the tip left as its `ExitPolicy` says and `teardown()` after, whatever the outcome.
 A stop request (Ctrl+C, GUI button) surfaces as `Outcome::StoppedByUser`, never as an error.
 "Whatever the outcome" covers panics too: a panicking routine is cleaned up first, then the panic is re-raised unchanged.
 The one exception is `prepare()` itself failing: then nothing has been touched, and the error is returned as is.
 The full sequence is under [The routine harness](#the-routine-harness).
 
-The controller is borrowed, so one connection runs routine after routine: prepare a tip with one, measure with the next, without reconnecting or restarting the data stream.
+A routine only runs on a `GuardedController`, which takes any `Box<dyn SpmController>` and follows what is done with it; see [What is known about the tip](#what-is-known-about-the-tip).
+It is borrowed, so keep one and one connection runs routine after routine: prepare a tip with one, measure with the next, without reconnecting or restarting the data stream.
 Ending the connection is the owner's job (`SpmController::disconnect`, or dropping the controller).
 
 Two optional methods on `Routine` say what the harness should do around `run`:
@@ -189,6 +190,25 @@ ToolSchema::new("my_tool")
 
 The harness's own kinds are `routine/cleanup_failed`, `routine/panicked`, `routine/stream_dump`, `routine/settings_loaded` and `routine/layout_loaded`.
 `tip_prep::log_schema()` in `src/tip_prep/events.rs` is the worked example; the log format itself is in [experiment-log.md](experiment-log.md).
+
+## What is known about the tip
+
+A controller cannot say whether the tip is engaged, or that a pulse has changed the apex.
+`GuardedController` sees every command, so it remembers what they did, as a `MachineState`: approaching, engaged, homed or withdrawn, the height the loop last held, whether contact is suspected, and the condition of the tip.
+Whatever it cannot be sure of is `None`: after a failed withdraw, after loading settings, and at the start of every job, since the instrument is the operator's between two jobs.
+
+How a machine notices contact is a `ContactCheck`, set with `set_contact_check`:
+
+- **`FreqShiftContact`**, for an AFM: the frequency shift sits at the PLL's limit, or is frozen.
+  With the PLL's loops off it cannot tell.
+- **`CurrentContact`**, for an STM: the current is at a limit you give, or above.
+- **None**, the default: the machine does not look for contact.
+
+`check_contact()` reads the signal without moving the tip and answers `Clear`, `Suspected`, `Unknown` or `NotChecked`.
+Another way to notice contact is another implementation of the trait.
+
+Nothing is refused yet: the rules that go by this state are a later step.
+`TipPrep` still looks for contact by itself, from the readings it takes anyway.
 
 ## Sessions and jobs
 

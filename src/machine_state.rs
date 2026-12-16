@@ -63,7 +63,11 @@ pub enum Feedback {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Engagement {
+    /// On the way to the surface, landed or not.
+    Approaching,
     Engaged,
+    /// Backed off by a relative Z home, still within reach of the loop.
+    Homed,
     Withdrawn,
 }
 
@@ -77,6 +81,19 @@ pub enum TipCondition {
     Oxygen,
     /// Needs conditioning.
     Damaged,
+}
+
+/// An error naming the first of the PLL's loops that is off: without both,
+/// the frequency shift is a number without a meaning.
+pub(crate) fn require_pll_loops(controller: &mut dyn SpmController) -> Result<(), SpmError> {
+    for id in PLL_LOOPS {
+        if !controller.controller_enabled(id)? {
+            return Err(SpmError::Workflow(format!(
+                "no frequency shift to go by: the {id} loop is switched off"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The phase-locked loop.
@@ -117,9 +134,8 @@ pub struct MachineState {
     pub z_m: Option<f64>,
 
     // Remembered, since the controller cannot say. Kept by `refresh`.
-    /// Z when the loop was last seen closed, the height a dip counts from.
-    /// Stale after a withdraw or a coarse step, so whoever does either has to
-    /// clear it.
+    /// Z when the loop last held the tip at the surface, the height a dip
+    /// counts from. Gone after a withdraw, an approach or a coarse step.
     pub last_feedback_z_m: Option<f64>,
     pub engagement: Option<Engagement>,
     pub contact_suspected: Option<bool>,
@@ -135,23 +151,60 @@ impl MachineState {
     pub fn refresh(
         &mut self,
         controller: &mut dyn SpmController,
-        freq_shift: SignalIndex,
+        freq_shift: Option<SignalIndex>,
     ) -> Result<(), SpmError> {
         (self.feedback, self.bias_v, self.scan_running) = (None, None, None);
         (self.pll, self.z_m) = (None, None);
 
-        let feedback = known(read_feedback(controller))?.flatten();
+        let feedback = match known(controller.z_controller_status())? {
+            Some(status) => {
+                self.saw_z_status(status);
+                known(read_feedback(controller, status))?.flatten()
+            }
+            None => None,
+        };
         let bias_v = known(controller.get_bias())?;
         let scan_running = known(controller.scan_status())?;
-        let pll = known(read_pll(controller, freq_shift))?;
+        let pll = match freq_shift {
+            Some(signal) => known(read_pll(controller, signal))?,
+            None => None,
+        };
         let z_m = known(controller.z_position())?;
 
         (self.feedback, self.bias_v, self.scan_running) = (feedback, bias_v, scan_running);
         (self.pll, self.z_m) = (pll, z_m);
-        if matches!(self.feedback, Some(Feedback::On { .. })) && z_m.is_some() {
+        let landed = self.engagement != Some(Engagement::Approaching);
+        if landed && matches!(self.feedback, Some(Feedback::On { .. })) && z_m.is_some() {
             self.last_feedback_z_m = z_m;
         }
         Ok(())
+    }
+
+    /// The tip moved, or was told to. A clear reading was of where it stood;
+    /// a suspicion stays until a reading clears it.
+    pub(crate) fn moved(&mut self, engagement: Option<Engagement>) {
+        self.engagement = engagement;
+        self.contact_is_stale();
+    }
+
+    /// [`moved`](Self::moved), to where the height the loop last held says
+    /// nothing about the surface any more.
+    pub(crate) fn moved_away(&mut self, engagement: Option<Engagement>) {
+        self.last_feedback_z_m = None;
+        self.moved(engagement);
+    }
+
+    pub(crate) fn contact_is_stale(&mut self) {
+        if self.contact_suspected == Some(false) {
+            self.contact_suspected = None;
+        }
+    }
+
+    /// A tripped safe-tip has pulled the tip back by itself.
+    pub(crate) fn saw_z_status(&mut self, status: ZControllerStatus) {
+        if status == ZControllerStatus::SafeTip {
+            self.moved_away(Some(Engagement::Withdrawn));
+        }
     }
 
     /// How much nearer to the surface `z_m` is than the last height under
@@ -187,8 +240,11 @@ fn known<T>(read: Result<T, SpmError>) -> Result<Option<T>, SpmError> {
 }
 
 /// `None` while the loop is held or changing over.
-fn read_feedback(controller: &mut dyn SpmController) -> Result<Option<Feedback>, SpmError> {
-    Ok(match controller.z_controller_status()? {
+fn read_feedback(
+    controller: &mut dyn SpmController,
+    status: ZControllerStatus,
+) -> Result<Option<Feedback>, SpmError> {
+    Ok(match status {
         ZControllerStatus::On => match controller.read_controller(ControllerId::Z)?.params {
             ControllerParams::Z(params) => Some(Feedback::On {
                 input: params.input(),
@@ -212,7 +268,7 @@ fn read_pll(
     let freq_shift_hz = controller.read_signal(freq_shift, true)?;
     let mut loops_on = true;
     for id in PLL_LOOPS {
-        loops_on &= controller.read_controller(id)?.enabled;
+        loops_on &= controller.controller_enabled(id)?;
     }
     Ok(PllState {
         freq_shift_hz,
@@ -383,7 +439,7 @@ mod tests {
             contact_suspected: Some(false),
             ..Default::default()
         };
-        state.refresh(&mut controller, FREQ_SHIFT).unwrap();
+        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
 
         let Some(Feedback::On { input, .. }) = state.feedback else {
             panic!("the mock's loop is on: {state:?}")
@@ -409,14 +465,14 @@ mod tests {
     fn the_feedback_height_stays_while_the_loop_is_off() {
         let mut controller = mock().build();
         let mut state = MachineState::default();
-        state.refresh(&mut controller, FREQ_SHIFT).unwrap();
+        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
         let held = state.last_feedback_z_m.unwrap();
 
         controller
             .set_controller_enabled(ControllerId::Z, false)
             .unwrap();
         controller.set_z_position(held + 4e-10).unwrap();
-        state.refresh(&mut controller, FREQ_SHIFT).unwrap();
+        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
 
         assert_eq!(state.feedback, Some(Feedback::Off));
         assert_eq!(state.last_feedback_z_m, Some(held));
@@ -434,14 +490,16 @@ mod tests {
             .fail_on_call("get_bias", 3, FaultKind::Io)
             .build();
         let mut state = MachineState::default();
-        state.refresh(&mut controller, FREQ_SHIFT).unwrap();
+        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
         assert!(state.bias_v.is_some());
 
-        state.refresh(&mut controller, FREQ_SHIFT).unwrap();
+        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
         assert_eq!(state.bias_v, None);
         assert!(state.pll.is_some(), "the other reads still count");
 
-        state.refresh(&mut controller, FREQ_SHIFT).unwrap_err();
+        state
+            .refresh(&mut controller, Some(FREQ_SHIFT))
+            .unwrap_err();
         assert_eq!(state.pll, None, "nothing stale is left behind");
     }
 

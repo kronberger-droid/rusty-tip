@@ -23,6 +23,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   Each contact is logged as `tip_prep/contact`.
   Tested on the mock only: `PLL.FreqRangeGet` has not been checked to be the limit to either side.
 - **The mock's Z loop opens on a withdraw and on going home**, and `go_z_home` moves the tip by what `set_z_home` set.
+- **The state of the tip is followed through a run.**
+  `GuardedController` wraps any controller and remembers what the commands did: approaching, engaged, homed or withdrawn, the last height under feedback, suspected contact, the tip's condition.
+  It looks for contact by the frequency shift (`FreqShiftContact`) or by a current limit for an STM (`CurrentContact`), or not at all; `ContactCheck` is the trait for another way.
+  Nothing is refused by it yet, so no routine behaves differently.
+- `SpmController` gains `controller_enabled`, which asks Nanonis for a loop's on/off state alone instead of all its parameters.
+- **Breaking (library):** `run_routine`, `Rt::new` and `JobCx::controller` take a `GuardedController`.
+  Wrap yours with `GuardedController::new(Box::new(controller))`; a job that calls the controller directly has to import `SpmController`.
+- **Breaking (library):** `MachineState::refresh` takes the frequency-shift signal as an `Option`, for a machine without a PLL, and `Engagement` has two new variants, `Approaching` and `Homed`.
 - **Breaking (library):** `SpmError` has a new variant, `Refused`.
 - **The mock can show the tip in its scans.**
   `MockControllerBuilder::surface` puts a Cu(110) surface with CuOx bands under the tip, and the scan advances by a line with every `scan_wait_end_of_line`.

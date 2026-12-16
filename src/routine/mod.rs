@@ -29,6 +29,7 @@
 //!
 //! ```no_run
 //! use rusty_tip::event::EventBus;
+//! use rusty_tip::guarded::GuardedController;
 //! use rusty_tip::routine::{Outcome, Routine, Rt, run_routine};
 //! use rusty_tip::spm_error::SpmError;
 //! use rusty_tip::ShutdownFlag;
@@ -52,10 +53,11 @@
 //! }
 //!
 //! # fn main() -> Result<(), SpmError> {
-//! # let mut controller: Box<dyn rusty_tip::spm_controller::SpmController> = unimplemented!();
+//! # let controller: Box<dyn rusty_tip::spm_controller::SpmController> = unimplemented!();
+//! let mut controller = GuardedController::new(controller);
 //! let events = EventBus::new();
 //! let shutdown = ShutdownFlag::new();
-//! let outcome = run_routine(&mut *controller, &events, &shutdown, &mut BiasCheck { target_v: -0.5 })?;
+//! let outcome = run_routine(&mut controller, &events, &shutdown, &mut BiasCheck { target_v: -0.5 })?;
 //! # Ok(())
 //! # }
 //! ```
@@ -78,6 +80,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
 use crate::event::{Event, EventBus, EventEmitter};
+use crate::guarded::GuardedController;
 use crate::shutdown::ShutdownFlag;
 use crate::spm_controller::{SpmController, ZHomeMode};
 use crate::spm_error::SpmError;
@@ -254,7 +257,7 @@ pub trait Routine {
 /// controller straight away. Ending the session is the owner's job, through
 /// [`SpmController::disconnect`] or by dropping the controller.
 pub fn run_routine(
-    controller: &mut dyn SpmController,
+    controller: &mut GuardedController,
     events: &EventBus,
     shutdown: &ShutdownFlag,
     routine: &mut dyn Routine,
@@ -516,11 +519,12 @@ mod tests {
 
     #[test]
     fn a_panicking_routine_is_still_withdrawn_and_the_panic_re_raised() {
-        let mut mock = MockController::builder().build();
+        let mock = MockController::builder().build();
         let obs = mock.observations();
         let (bus, events) = recording_bus();
 
         let caught = panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut mock = GuardedController::new(Box::new(mock));
             run_routine(&mut mock, &bus, &ShutdownFlag::new(), &mut Panicker)
         }));
 
@@ -555,9 +559,10 @@ mod tests {
 
     #[test]
     fn scan_speed_changes_are_logged_but_scan_reads_are_not() {
-        let mut mock = MockController::builder().build();
+        let mock = MockController::builder().build();
         let (bus, events) = recording_bus();
         let shutdown = ShutdownFlag::new();
+        let mut mock = GuardedController::new(Box::new(mock));
         let mut rt = Rt::new(&mut mock, &bus, &shutdown);
 
         let mut config = rt.scan().unwrap().speed_get().unwrap();
@@ -586,9 +591,10 @@ mod tests {
 
     #[test]
     fn guarded_emits_the_cleanup_error_it_swallows() {
-        let mut mock = MockController::builder().build();
+        let mock = MockController::builder().build();
         let (bus, events) = recording_bus();
         let shutdown = ShutdownFlag::new();
+        let mut mock = GuardedController::new(Box::new(mock));
         let mut rt = Rt::new(&mut mock, &bus, &shutdown);
 
         let result: Result<(), SpmError> = rt.guarded(
@@ -637,10 +643,11 @@ mod tests {
     /// so the harness sets relative mode for any routine that says nothing.
     #[test]
     fn the_default_setup_sets_a_relative_home_and_leaves_safe_tip_alone() {
-        let mut mock = MockController::builder().build();
+        let mock = MockController::builder().build();
         let obs = mock.observations();
         let (bus, events) = recording_bus();
 
+        let mut mock = GuardedController::new(Box::new(mock));
         run_routine(
             &mut mock,
             &bus,
@@ -666,10 +673,11 @@ mod tests {
 
     #[test]
     fn run_setup_none_touches_nothing() {
-        let mut mock = MockController::builder().build();
+        let mock = MockController::builder().build();
         let obs = mock.observations();
         let (bus, _) = recording_bus();
 
+        let mut mock = GuardedController::new(Box::new(mock));
         run_routine(
             &mut mock,
             &bus,
@@ -689,10 +697,11 @@ mod tests {
 
     #[test]
     fn leave_in_place_neither_withdraws_nor_retracts() {
-        let mut mock = MockController::builder().build();
+        let mock = MockController::builder().build();
         let obs = mock.observations();
         let (bus, _) = recording_bus();
 
+        let mut mock = GuardedController::new(Box::new(mock));
         run_routine(
             &mut mock,
             &bus,
@@ -714,10 +723,11 @@ mod tests {
     /// surface; it retracts as far as one move can instead.
     #[test]
     fn a_huge_retract_still_moves_away_from_the_surface() {
-        let mut mock = MockController::builder().build();
+        let mock = MockController::builder().build();
         let obs = mock.observations();
         let (bus, _) = recording_bus();
 
+        let mut mock = GuardedController::new(Box::new(mock));
         run_routine(
             &mut mock,
             &bus,
@@ -736,7 +746,7 @@ mod tests {
 
     #[test]
     fn safe_tip_is_switched_off_for_the_run_and_put_back_after() {
-        let mut mock = MockController::builder().build();
+        let mock = MockController::builder().build();
         let obs = mock.observations();
         {
             let mut obs = obs.lock();
@@ -745,6 +755,7 @@ mod tests {
         }
         let (bus, events) = recording_bus();
 
+        let mut mock = GuardedController::new(Box::new(mock));
         run_routine(
             &mut mock,
             &bus,
@@ -785,7 +796,7 @@ mod tests {
 
     #[test]
     fn a_failing_setup_restores_safe_tip_and_never_runs_the_routine() {
-        let mut mock = MockController::builder()
+        let mock = MockController::builder()
             .fail_on_call(
                 "safe_tip_set_enabled",
                 1,
@@ -816,6 +827,7 @@ mod tests {
             }
         }
 
+        let mut mock = GuardedController::new(Box::new(mock));
         let result = run_routine(&mut mock, &bus, &ShutdownFlag::new(), &mut WithSafeTip);
 
         assert!(result.unwrap_err().is_connection_error());

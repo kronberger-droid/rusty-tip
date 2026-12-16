@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use rusty_tip::config::AppConfig;
 use rusty_tip::event::EventBus;
+use rusty_tip::guarded::GuardedController;
 use rusty_tip::mock_controller::{FreqShiftNoise, MockController, models};
 use rusty_tip::routine::{Outcome, Rt, StableReadSpec};
 use rusty_tip::shutdown::ShutdownFlag;
@@ -80,7 +81,7 @@ fn mock(value_hz: f64, noise: FreqShiftNoise) -> MockControllerBuilder {
 
 /// One stable read: the value, and the `stable` flag of the measurement it
 /// reported.
-fn read(mock: &mut MockController, spec: &StableReadSpec) -> (f64, bool) {
+fn read(mock: &mut GuardedController, spec: &StableReadSpec) -> (f64, bool) {
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
     let read = Rt::new(mock, &events, &shutdown)
@@ -102,7 +103,7 @@ fn acceptance_with(spec: StableReadSpec, noise: FreqShiftNoise, reads: usize) ->
         max_retries: 0,
         ..spec
     };
-    let mut mock = mock(-1.0, noise).build();
+    let mut mock = GuardedController::new(Box::new(mock(-1.0, noise).build()));
     let accepted = (0..reads).filter(|_| read(&mut mock, &spec).1).count();
     accepted as f64 / reads as f64
 }
@@ -158,8 +159,9 @@ fn a_tip_beyond_the_rail_reads_as_the_rail_with_no_scatter() {
 #[test]
 fn real_quiet_noise_reads_stable_first_time_and_close_to_the_truth() {
     let spec = shipped_spec();
-    let mut mock = mock(-1.0, real_noise(0.28)).build();
+    let mock = mock(-1.0, real_noise(0.28)).build();
     let obs = mock.observations();
+    let mut mock = GuardedController::new(Box::new(mock));
     let reads = 2000 / batch(&spec);
     for _ in 0..reads {
         let (value, stable) = read(&mut mock, &spec);
@@ -177,7 +179,9 @@ fn real_quiet_noise_reads_stable_first_time_and_close_to_the_truth() {
 
 #[test]
 fn a_railed_batch_is_never_taken_as_stable() {
-    let mut mock = mock(-100.0, real_noise(0.3)).pll_rail(RAIL_HZ).build();
+    let mut mock = GuardedController::new(Box::new(
+        mock(-100.0, real_noise(0.3)).pll_rail(RAIL_HZ).build(),
+    ));
     let (value, stable) = read(&mut mock, &shipped_spec());
     assert!(
         !stable,
@@ -236,13 +240,14 @@ fn the_unstable_site_count_is_configurable() {
 fn a_polled_signal_reads_a_short_batch() {
     // No stream: every sample is a round trip, so half a second at 1 kHz
     // would be 500 of them. The batch stays at the 100 it was before.
-    let mut mock = MockController::builder()
+    let mock = MockController::builder()
         .freq_shift_index(FREQ_SHIFT)
         .freq_shift(models::always(-1.0))
         .freq_shift_noise(real_noise(0.28))
         .build();
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut mock = GuardedController::new(Box::new(mock));
     let read = Rt::new(&mut mock, &events, &shutdown)
         .signals()
         .unwrap()

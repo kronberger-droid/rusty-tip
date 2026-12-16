@@ -309,6 +309,7 @@ impl Routine for DriftRoutine {
 mod tests {
     use super::*;
     use crate::event::{EventAccumulator, EventBus};
+    use crate::guarded::GuardedController;
     use crate::mock_controller::MockController;
     use crate::routine::run_routine;
     use crate::shutdown::ShutdownFlag;
@@ -332,13 +333,14 @@ mod tests {
 
     #[test]
     fn status_reads_and_leaves_the_tip_in_place() {
-        let mut mock = MockController::builder().build();
+        let mock = MockController::builder().build();
         let obs = mock.observations();
         let recorder = recorder();
         let mut bus = EventBus::new();
         bus.add_observer(Box::new(recorder.clone()));
 
         let mut routine = DriftRoutine::new(Z, DriftParams::default());
+        let mut mock = GuardedController::new(Box::new(mock));
         run_routine(&mut mock, &bus, &ShutdownFlag::new(), &mut routine).unwrap();
 
         let obs = obs.lock();
@@ -350,7 +352,7 @@ mod tests {
 
     #[test]
     fn off_switches_compensation_off_and_keeps_the_velocities() {
-        let mut mock = MockController::builder().build();
+        let mock = MockController::builder().build();
         let obs = mock.observations();
         obs.lock().drift_comp.enabled = true;
         obs.lock().drift_comp.vz = 3e-12;
@@ -363,6 +365,7 @@ mod tests {
             ..Default::default()
         };
         let mut routine = DriftRoutine::new(Z, params);
+        let mut mock = GuardedController::new(Box::new(mock));
         run_routine(&mut mock, &bus, &ShutdownFlag::new(), &mut routine).unwrap();
 
         let after = recorder.custom::<DriftStatusEvent>().pop().unwrap();
@@ -373,12 +376,13 @@ mod tests {
 
     #[test]
     fn measuring_without_a_stream_fails_clearly_unless_polling_is_allowed() {
-        let mut mock = MockController::builder().build();
+        let mock = MockController::builder().build();
         let params = DriftParams {
             op: DriftOp::Measure,
             window_ms: 10,
             ..Default::default()
         };
+        let mut mock = GuardedController::new(Box::new(mock));
         let err = run_routine(
             &mut mock,
             &EventBus::new(),
@@ -403,7 +407,7 @@ mod tests {
 
     #[test]
     fn compensate_on_a_drifting_z_reports_the_residual_and_the_status_after() {
-        let mut mock = MockController::builder().z_drift(Z, 2e-12, -1.0).build();
+        let mock = MockController::builder().z_drift(Z, 2e-12, -1.0).build();
         let recorder = recorder();
         let mut bus = EventBus::new();
         bus.add_observer(Box::new(recorder.clone()));
@@ -416,6 +420,7 @@ mod tests {
             ..Default::default()
         };
         let mut routine = DriftRoutine::new(Z, params);
+        let mut mock = GuardedController::new(Box::new(mock));
         run_routine(&mut mock, &bus, &ShutdownFlag::new(), &mut routine).unwrap();
 
         let result = recorder.custom::<DriftCompensatedEvent>().pop().unwrap();

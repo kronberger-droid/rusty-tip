@@ -10,6 +10,7 @@ use rusty_tip::config::AppConfig;
 use rusty_tip::controller_types::BiasSweepPolarity;
 use rusty_tip::controllers::ControllerId;
 use rusty_tip::event::{EventAccumulator, EventBus};
+use rusty_tip::guarded::GuardedController;
 use rusty_tip::mock_controller::{
     FaultKind, FreqShiftModel, MockController, MockControllerBuilder, MockObservations, models,
 };
@@ -61,17 +62,19 @@ struct Run {
     result: Result<Outcome, SpmError>,
     obs: MockObservations,
     contacts: Vec<ContactEvent>,
-    controller: MockController,
+    controller: GuardedController,
 }
 
 fn run(mock: MockControllerBuilder, cfg: &AppConfig) -> Run {
-    let mut controller = mock.build();
+    let mock = mock.build();
+    let obs = mock.observations();
     let log = Arc::new(EventAccumulator::new(usize::MAX));
     let mut events = EventBus::new();
     events.add_observer(Box::new(log.clone()));
     let mut routine = TipPrep::new(cfg, FREQ_SHIFT, CURRENT);
+    let mut controller = GuardedController::new(Box::new(mock));
     let result = run_routine(&mut controller, &events, &ShutdownFlag::new(), &mut routine);
-    let obs = controller.observations().lock().clone();
+    let obs = obs.lock().clone();
     Run {
         result,
         obs,
@@ -249,6 +252,7 @@ fn a_pll_that_is_switched_off_is_left_off() {
     let cfg = config();
     let mut controller = mock(|_| -100.0).build();
     controller.set_controller_enabled(amplitude, false).unwrap();
+    let mut controller = GuardedController::new(Box::new(controller));
     let err = run_routine(
         &mut controller,
         &EventBus::new(),

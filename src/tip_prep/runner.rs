@@ -7,7 +7,8 @@ use crate::config::{AppConfig, TipPrepConfig};
 use crate::controller_types::BiasSweepPolarity;
 use crate::controllers::{ApplyPreset, ControllerId, PresetStore, TomlPresetStore};
 use crate::event::{Event, EventBus};
-use crate::machine_state::{PLL_LOOPS, railed};
+use crate::guarded::GuardedController;
+use crate::machine_state::{PLL_LOOPS, railed, require_pll_loops};
 use crate::routine::{
     Cycles, ExitPolicy, LandingGate, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
     StableReadSpec, ZHome, run_routine,
@@ -78,7 +79,7 @@ impl TipPrepSignals {
 /// A shutdown request (Ctrl+C, GUI stop) is an expected way for a run to
 /// end, so it surfaces as `Ok(Outcome::StoppedByUser)`, never as an error.
 pub fn run_tip_prep(
-    mut controller: Box<dyn SpmController>,
+    controller: Box<dyn SpmController>,
     params: TipPrepParams<'_>,
 ) -> Result<Outcome, SpmError> {
     let TipPrepParams {
@@ -89,7 +90,12 @@ pub fn run_tip_prep(
         current,
     } = params;
     let mut routine = TipPrep::new(config, freq_shift, current);
-    run_routine(&mut *controller, events, shutdown, &mut routine)
+    run_routine(
+        &mut GuardedController::new(controller),
+        events,
+        shutdown,
+        &mut routine,
+    )
 }
 
 // ============================================================================
@@ -1018,13 +1024,7 @@ impl Routine for TipPrep<'_> {
 /// again. Only with the tip withdrawn. A loop found off is somebody's
 /// doing, so it stays off and is the error.
 fn restart_pll(rt: &mut Rt) -> Result<(), SpmError> {
-    for id in PLL_LOOPS {
-        if !rt.controller().read_controller(id)?.enabled {
-            return Err(SpmError::Workflow(format!(
-                "no frequency shift to go by: the {id} loop is switched off"
-            )));
-        }
-    }
+    require_pll_loops(rt.controller())?;
     let switch = |rt: &mut Rt, id: ControllerId, on: bool| {
         rt.logged(
             "set_controller_enabled",

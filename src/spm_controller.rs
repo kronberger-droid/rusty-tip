@@ -298,6 +298,12 @@ pub trait SpmController: Send {
         ))
     }
 
+    /// Whether a loop is on. An implementation that can ask for just that
+    /// should: the default reads every parameter along with it.
+    fn controller_enabled(&mut self, id: ControllerId) -> Result<bool> {
+        Ok(self.read_controller(id)?.enabled)
+    }
+
     /// Write a controller's parameters. Never switches the loop on or off;
     /// that is [`set_controller_enabled`](Self::set_controller_enabled).
     /// Read back afterwards to see what the module accepted.

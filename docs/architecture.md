@@ -21,6 +21,7 @@ flowchart TB
     session["Session + Job<br/>one connection, many runs<br/>src/session.rs"]
     harness["Routine harness<br/>run_routine, Rt, subsystem handles<br/>src/routine/"]
     actions["Actions<br/>one struct per operation<br/>src/action/"]
+    guarded["GuardedController<br/>remembers the state of the tip<br/>src/guarded.rs"]
     trait["SpmController trait<br/>the hardware seam<br/>src/spm_controller.rs"]
     nanonis["NanonisController<br/>src/nanonis_controller.rs"]
     mock["MockController<br/>src/mock_controller.rs"]
@@ -32,7 +33,7 @@ flowchart TB
     tp -- "run_tip_prep" --> harness
     session --> harness
     harness --> actions
-    actions --> trait
+    actions --> guarded --> trait
     trait --> nanonis
     trait --> mock
     nanonis -- "nanonis-rs over TCP" --> instrument
@@ -43,6 +44,7 @@ flowchart TB
 | **Binaries** | Argument parsing and configs. `rusty-tip-gui` and the `rusty-tip serve` command run a `Session` on its own thread; the `rusty-tip` CLI talks to that thread through a loopback control server. `tip-prep` is the direct path: one controller, one run, no session. |
 | **Session** | One connection: connect, load the preset files, build the signal registry, start the data stream, then run `Job`s one after another, each with its own log. |
 | **Routine harness** | One run: setup, the routine body, cleanup that always runs, budgets, stop requests. `Rt` hands out subsystem handles (`bias`, `z`, `signals`, `motor`, `scan`, `drift`, `multi_pass`, `presets`). See [The routine harness](library.md#the-routine-harness). |
+| **`GuardedController`** | What is known about the tip, from every command that goes through. See [What is known about the tip](library.md#what-is-known-about-the-tip). |
 | **Actions** | One struct per operation, with its required capabilities and its events. An implementation detail: routines reach them through the handles. |
 | **`SpmController`** | Vendor-neutral operations and a capability set. `NanonisController` implements it over TCP; `MockController` in memory, with a simulated tip and fault injection. |
 
@@ -114,6 +116,7 @@ The format is in [experiment-log.md](experiment-log.md), and `rt-log` reads it b
 | Module | Purpose |
 |---|---|
 | `spm_controller` | the hardware trait, `Capability`, stream snapshots |
+| `guarded` | `GuardedController`, which every routine runs on and which remembers the state of the tip; `ContactCheck` |
 | `nanonis_controller` | `SpmController` over nanonis-rs, plus the data stream |
 | `mock_controller` | in-memory `SpmController`; `sim` reproduces instrument behaviour |
 | `loop_model` | the Z feedback-loop model the mock runs |

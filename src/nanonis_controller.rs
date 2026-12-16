@@ -1100,6 +1100,18 @@ impl SpmController for NanonisController {
         }
     }
 
+    fn controller_enabled(&mut self, id: ControllerId) -> Result<bool> {
+        Ok(match id {
+            ControllerId::Z => self.client.z_ctrl_on_off_get()?,
+            ControllerId::PllAmplitude { modulator } => {
+                self.client.pll_amp_ctrl_on_off_get(i32::from(modulator))?
+            }
+            ControllerId::PllPhase { modulator } => {
+                self.client.pll_phas_ctrl_on_off_get(i32::from(modulator))?
+            }
+        })
+    }
+
     fn set_controller_enabled(&mut self, id: ControllerId, on: bool) -> Result<()> {
         match id {
             ControllerId::Z => Ok(self.client.z_ctrl_on_off_set(on)?),
