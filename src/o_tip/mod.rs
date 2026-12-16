@@ -13,7 +13,7 @@ use config::ConfigError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::analyzer::cuox_rows::CuoxRowDetector;
+use crate::analyzer::cuox_mask::CuoxMaskFinder;
 use crate::analyzer::rows::RowFinder;
 use crate::config::AppConfig;
 use crate::experiment_log::ToolSchema;
@@ -90,7 +90,7 @@ impl OTipJob {
     pub fn new(config: OTipConfig) -> Self {
         Self {
             config,
-            finder: Box::new(CuoxRowDetector::default()),
+            finder: Box::new(CuoxMaskFinder::default()),
         }
     }
 

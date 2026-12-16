@@ -45,6 +45,8 @@ Limits:
 - Bright adsorbates on a row are marked as row.
 
 As a library: `CuoxMaskFinder::default().find(&z, size_m)`, with `read_sxm` to read the file and `SxmChannel::forward_array` for `z`.
+`z` has to grow away from the surface, as in the scan files looked at so far.
+It is also a `RowFinder` (`src/analyzer/rows.rs`), which gives the middle line of each row; [`o-tip`](plans/o-tip-pickup.md) picks the spots to dip at from it.
 
 ## An image: bands across the frame
 

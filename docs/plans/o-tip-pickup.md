@@ -44,7 +44,7 @@ Not drawn: contact ends the run from any state, and so do a mean Δf out of rang
 All but the last say that the tip needs tip preparation next.
 
 - **Overview** scans with the loop closed and asks a `RowFinder` for bands.
-  `CuoxRowDetector` ([cuox-finder](../cuox-finder.md)) is the first one.
+  `o-tip` uses `CuoxMaskFinder` ([cuox-finder](../cuox-finder.md)).
   The spots to dip at are the middles of the bands, then places nearer to their ends.
 - **Dip** reads Δf at the spot with the loop closed, dips, and reads it again, the same way the stability check does.
   Without a change it goes deeper at the same spot, up to a limit, every time 1 nm further along the band: a dip that touched leaves a mark without rows.
