@@ -31,8 +31,8 @@ use crate::config::{ContactSignal, SafetyConfig};
 use crate::controllers::{ControllerId, ControllerParams, ControllerReading};
 use crate::limits::Limits;
 use crate::machine_state::{
-    Command, Contact, Engagement, MachineState, RuleSet, TipCondition, TowardSurface, railed,
-    require_pll_loops,
+    Command, Contact, Engagement, Facts, MachineState, Requirement, RuleSet, TipCondition,
+    TowardSurface, railed, require_pll_loops,
 };
 use crate::rules;
 use crate::signal_registry::SignalIndex;
@@ -243,12 +243,35 @@ impl GuardedController {
 
     /// Read back what the controller can report. See
     /// [`MachineState::refresh`].
-    pub fn refresh(&mut self, freq_shift: Option<SignalIndex>) -> Result<()> {
-        self.state.refresh(&mut *self.inner, freq_shift)
+    pub fn refresh(&mut self) -> Result<()> {
+        self.state.refresh(&mut *self.inner)
+    }
+
+    /// Those of `requirements` that do not hold on the machine as it is now,
+    /// or are not known to.
+    pub fn unmet(&mut self, requirements: &[Requirement]) -> Result<Vec<Requirement>> {
+        if requirements.is_empty() {
+            return Ok(Vec::new());
+        }
+        let needs = requirements
+            .iter()
+            .fold(Facts::NONE, |all, r| all.and(r.needs()));
+        self.look_up(needs)?;
+        Ok(self.state.unmet(requirements))
+    }
+
+    /// Bring `facts` up to date, the contact included.
+    fn look_up(&mut self, facts: Facts) -> Result<()> {
+        self.state.read_back(&mut *self.inner, facts)?;
+        if facts.contact && self.check_contact()? == Contact::Unknown {
+            // One bad reading is no reason to end a run.
+            self.check_contact()?;
+        }
+        Ok(())
     }
 
     /// Say what is known about the apex. It holds until something is done
-    /// to the tip.
+    /// to the tip, or it touches the surface.
     pub fn set_tip(&mut self, tip: TipCondition) {
         self.state.tip = Some(tip);
     }
@@ -263,11 +286,11 @@ impl GuardedController {
 
     /// Say what a reading of one's own tells about contact.
     pub fn report_contact(&mut self, in_contact: bool) {
-        self.state.contact = if in_contact {
+        self.state.saw_contact(if in_contact {
             Contact::Suspected
         } else {
             Contact::Clear
-        };
+        });
     }
 
     fn no_contact_reading(&self) -> Contact {
@@ -287,11 +310,11 @@ impl GuardedController {
             return Ok(self.state.contact);
         };
         let found = check.in_contact(&mut *self.inner);
-        self.state.contact = match &found {
+        self.state.saw_contact(match &found {
             Ok(true) => Contact::Suspected,
             Ok(false) => Contact::Clear,
             Err(_) => Contact::Unknown,
-        };
+        });
         match found {
             Err(e) if e.is_connection_error() => return Err(e),
             Err(e) => log::warn!("Contact check '{}' cannot tell: {e}", check.name()),
@@ -304,12 +327,7 @@ impl GuardedController {
     /// now. Asked before every command that could cost the tip; a routine can
     /// ask ahead.
     pub fn ask(&mut self, command: Command) -> Result<()> {
-        let needs = self.rules.needs(&command);
-        self.state.read_back(&mut *self.inner, needs)?;
-        if needs.contact && self.check_contact()? == Contact::Unknown {
-            // One bad reading is no reason to end a run.
-            self.check_contact()?;
-        }
+        self.look_up(self.rules.needs(&command))?;
         match self.rules.check(&command, &self.state) {
             Ok(()) => Ok(()),
             Err(refusal) if self.enforced => {

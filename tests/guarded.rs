@@ -11,7 +11,9 @@ use rusty_tip::control::Limits;
 use rusty_tip::controllers::{ControllerId, ControllerParams};
 use rusty_tip::event::EventBus;
 use rusty_tip::guarded::{CurrentContact, FreqShiftContact, GuardedController};
-use rusty_tip::machine_state::{Contact, Engagement, TipCondition, TowardSurface};
+use rusty_tip::machine_state::{
+    Contact, Engagement, NotReady, Requirement, TipCondition, TowardSurface,
+};
 use rusty_tip::mock_controller::{FaultKind, MockController, MockControllerBuilder, models};
 use rusty_tip::routine::{ExitPolicy, Outcome, Routine, Rt, run_routine};
 use rusty_tip::shutdown::ShutdownFlag;
@@ -107,13 +109,13 @@ fn a_failed_withdraw_leaves_the_tip_unknown() {
 #[test]
 fn the_feedback_height_does_not_outlive_a_withdraw_or_a_coarse_step() {
     let mut controller = engaged();
-    controller.refresh(Some(FREQ_SHIFT)).unwrap();
+    controller.refresh().unwrap();
     assert!(controller.state().last_feedback_z_m.is_some());
     controller.withdraw(true, WAIT).unwrap();
     assert_eq!(controller.state().last_feedback_z_m, None);
 
     let mut controller = engaged();
-    controller.refresh(Some(FREQ_SHIFT)).unwrap();
+    controller.refresh().unwrap();
     let step = MotorDisplacement { x: 1, y: 0, z: 0 };
     controller.move_motor_3d(step, true).unwrap();
     assert_eq!(controller.state().last_feedback_z_m, None);
@@ -225,7 +227,7 @@ fn a_coarse_step_during_an_approach_leaves_the_tip_unknown() {
 #[test]
 fn a_tripped_safe_tip_is_noticed_by_a_refresh_and_by_a_status_read() {
     let look: [fn(&mut GuardedController); 2] = [
-        |c| c.refresh(Some(FREQ_SHIFT)).unwrap(),
+        |c| c.refresh().unwrap(),
         |c| assert_eq!(c.z_controller_status().unwrap(), ZControllerStatus::SafeTip),
     ];
     for look in look {
@@ -233,7 +235,7 @@ fn a_tripped_safe_tip_is_noticed_by_a_refresh_and_by_a_status_read() {
         let obs = mock.observations();
         let mut controller = GuardedController::new(Box::new(mock));
         controller.auto_approach(true, WAIT).unwrap();
-        controller.refresh(Some(FREQ_SHIFT)).unwrap();
+        controller.refresh().unwrap();
         obs.lock().safe_tip_tripped = true;
         look(&mut controller);
         assert_eq!(controller.state().engagement, Some(Engagement::Withdrawn));
@@ -246,11 +248,11 @@ fn a_tripped_safe_tip_is_noticed_by_a_refresh_and_by_a_status_read() {
 fn the_height_during_an_approach_is_not_the_surface() {
     let mut controller = guarded(mock(-1.0).approach_takes_polls(1));
     controller.auto_approach(false, WAIT).unwrap();
-    controller.refresh(Some(FREQ_SHIFT)).unwrap();
+    controller.refresh().unwrap();
     assert_eq!(controller.state().last_feedback_z_m, None);
 
     while controller.auto_approach_running().unwrap() {}
-    controller.refresh(Some(FREQ_SHIFT)).unwrap();
+    controller.refresh().unwrap();
     assert!(controller.state().last_feedback_z_m.is_some());
 }
 
@@ -503,4 +505,115 @@ fn a_bias_step_reads_no_more_than_the_rules_need() {
         obs.lock().calls,
         ["z_controller_status", "z_position", "set_bias"]
     );
+}
+
+/// Does nothing but need something, and count its starts.
+struct Needs {
+    requires: Vec<Requirement>,
+    started: bool,
+}
+
+impl Routine for Needs {
+    fn name(&self) -> &str {
+        "needs"
+    }
+    fn requires(&self) -> Vec<Requirement> {
+        self.requires.clone()
+    }
+    fn run(&mut self, _: &mut Rt) -> Result<Outcome> {
+        self.started = true;
+        Ok(Outcome::Completed)
+    }
+}
+
+/// What a routine needing `requires` was missing; empty if it ran.
+fn missing(controller: &mut GuardedController, requires: &[Requirement]) -> Vec<Requirement> {
+    let mut routine = Needs {
+        requires: requires.to_vec(),
+        started: false,
+    };
+    let (events, stop) = (EventBus::new(), ShutdownFlag::new());
+    let missing = match run_routine(controller, &events, &stop, &mut routine) {
+        Ok(_) => Vec::new(),
+        Err(SpmError::NotReady(NotReady { missing, .. })) => missing,
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(routine.started, missing.is_empty());
+    missing
+}
+
+#[test]
+fn a_routine_missing_something_does_not_start_and_touches_nothing() {
+    let mock = mock(-1.0).build();
+    let obs = mock.observations();
+    let mut controller = GuardedController::new(Box::new(mock));
+    let needs = [Requirement::ScanIdle, Requirement::TipSharp];
+    assert_eq!(missing(&mut controller, &needs), [Requirement::TipSharp]);
+    let obs = obs.lock();
+    for touching in ["set_z_home", "withdraw", "set_bias", "auto_approach"] {
+        assert!(!obs.called(touching), "{touching}");
+    }
+}
+
+#[test]
+fn a_tip_is_sharp_until_something_is_done_to_it() {
+    let mut controller = guarded(mock(-1.0));
+    controller.set_tip(TipCondition::Sharp);
+    assert_eq!(missing(&mut controller, &[Requirement::TipSharp]), []);
+    // The withdraw at the end of that run left it sharp.
+    assert_eq!(missing(&mut controller, &[Requirement::TipSharp]), []);
+    controller.bias_pulse(4.0, WAIT, true, true).unwrap();
+    let needs = [Requirement::TipSharp];
+    assert_eq!(missing(&mut controller, &needs), needs);
+}
+
+/// Tip prep can work its way out of contact, but not switch on a PLL that
+/// somebody switched off.
+#[test]
+fn a_pll_that_is_on_may_still_be_in_contact() {
+    let needs = [Requirement::PllOn, Requirement::NoContact];
+    let mut controller = freq_shift_says(mock(-1.0));
+    assert_eq!(missing(&mut controller, &needs), []);
+
+    let mut controller = freq_shift_says(mock(-100.0));
+    assert_eq!(missing(&mut controller, &needs), [Requirement::NoContact]);
+    let pll = ControllerId::PllPhase { modulator: 1 };
+    controller.set_controller_enabled(pll, false).unwrap();
+    assert_eq!(missing(&mut controller, &needs), needs);
+}
+
+#[test]
+fn a_requirement_costs_only_the_reads_it_needs() {
+    let mock = mock(-1.0).build();
+    let obs = mock.observations();
+    let mut controller = GuardedController::new(Box::new(mock));
+    controller.unmet(&[Requirement::FeedbackOn]).unwrap();
+    // The mock reads whether a loop is on through `read_controller` too.
+    for read in ["read_controller", "get_bias", "scan_status"] {
+        assert!(!obs.lock().called(read), "{read}");
+    }
+    controller.unmet(&[Requirement::ScanIdle]).unwrap();
+    assert!(obs.lock().called("scan_status"));
+    assert!(!obs.lock().called("read_controller"));
+}
+
+#[test]
+fn a_tip_that_touched_the_surface_is_not_known_to_be_sharp() {
+    let look: [fn(&mut GuardedController); 2] = [
+        |c| assert_eq!(c.check_contact().unwrap(), Contact::Suspected),
+        |c| c.report_contact(true),
+    ];
+    for look in look {
+        let mut controller = freq_shift_says(mock(-100.0));
+        controller.set_tip(TipCondition::Sharp);
+        look(&mut controller);
+        // Coming free again does not make it sharp.
+        controller.report_contact(false);
+        assert_eq!(controller.state().tip, None);
+    }
+
+    let mut controller = freq_shift_says(mock(-1.0));
+    controller.set_tip(TipCondition::Sharp);
+    controller.check_contact().unwrap();
+    assert_eq!(controller.state().tip, Some(TipCondition::Sharp));
 }

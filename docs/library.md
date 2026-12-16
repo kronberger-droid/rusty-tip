@@ -81,14 +81,19 @@ Run it with `run_routine(&mut GuardedController::new(controller), &events, &shut
 A stop request (Ctrl+C, GUI button) surfaces as `Outcome::StoppedByUser`, never as an error.
 "Whatever the outcome" covers panics too: a panicking routine is cleaned up first, then the panic is re-raised unchanged.
 The one exception is `prepare()` itself failing: then nothing has been touched, and the error is returned as is.
+A routine that is missing something it needs does not start either.
 The full sequence is under [The routine harness](#the-routine-harness).
 
 A routine only runs on a `GuardedController`, which takes any `Box<dyn SpmController>` and follows what is done with it; see [What is known about the tip](#what-is-known-about-the-tip).
 It is borrowed, so keep one and one connection runs routine after routine: prepare a tip with one, measure with the next, without reconnecting or restarting the data stream.
 Ending the connection is the owner's job (`SpmController::disconnect`, or dropping the controller).
 
-Two optional methods on `Routine` say what the harness should do around `run`:
+Three optional methods on `Routine` say what the harness should do around `run`:
 
+- **`requires()`** lists what has to hold before the run, as `Requirement`s: the Z loop on, the PLL on, a tip known to be sharp.
+  It is checked before anything is touched; what is not known counts as missing, and the run ends with `SpmError::NotReady`, which names what was.
+  The default needs nothing.
+  `TipPrep` needs both loops of the PLL on, and on success leaves the tip known to be sharp, until a pulse, a dip or contact with the surface.
 - **`run_setup()`** returns a `RunSetup`: the Z home mode and position to set, and the safe-tip threshold to apply, optionally with safe-tip switched off for the run.
   Whatever safe-tip was before is put back on exit, however the run ends, and every step is in the event log.
   The default sets a relative 50 nm home, since every calibrated approach homes the tip and absolute mode would drive Z to a coordinate instead of backing off, and leaves safe-tip as the operator set it.
@@ -125,7 +130,9 @@ One run, in order:
 flowchart TB
     start(["run_routine"]) --> prepare["controller.prepare()"]
     prepare -- fails --> errPrep(["Err, nothing touched"])
-    prepare --> setup["apply RunSetup<br/>Z home, safe-tip<br/>(old safe-tip state saved)"]
+    prepare --> ready{"requires()<br/>all met?"}
+    ready -- no --> notReady["teardown,<br/>run_finished: error"] --> errReady(["Err(NotReady), nothing touched"])
+    ready -- yes --> setup["apply RunSetup<br/>Z home, safe-tip<br/>(old safe-tip state saved)"]
     setup -- fails --> undo["restore safe-tip,<br/>teardown,<br/>run_finished: error"] --> errSetup(["Err, body never ran"])
     setup --> body["routine.run(&mut rt)<br/>(panics caught)"]
     body --> cleanup

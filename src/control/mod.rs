@@ -202,7 +202,9 @@ impl ErrorKind {
             | SpmError::Timeout(_)
             | SpmError::Protocol(_)
             | SpmError::Hardware { .. } => ErrorKind::Controller,
-            SpmError::Unsupported(_) | SpmError::Refused(_) => ErrorKind::Refused,
+            SpmError::Unsupported(_) | SpmError::Refused(_) | SpmError::NotReady(_) => {
+                ErrorKind::Refused
+            }
             SpmError::Workflow(_) | SpmError::ShutdownRequested => ErrorKind::Failed,
         }
     }

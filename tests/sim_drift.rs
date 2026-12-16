@@ -16,10 +16,12 @@ use std::time::Duration;
 
 use rusty_tip::SignalIndex;
 use rusty_tip::action::drift::{CompensateDrift, DriftCompensation};
+use rusty_tip::controllers::ControllerId;
+use rusty_tip::drift::{DriftOp, DriftParams, DriftRoutine};
 use rusty_tip::event::EventBus;
 use rusty_tip::guarded::GuardedController;
 use rusty_tip::mock_controller::{DriftScenario, MockController, ZNoise};
-use rusty_tip::routine::Rt;
+use rusty_tip::routine::{Rt, run_routine};
 use rusty_tip::shutdown::ShutdownFlag;
 use rusty_tip::spm_controller::{DriftComp, SpmController};
 use rusty_tip::spm_error::SpmError;
@@ -465,4 +467,26 @@ fn characterisation_quick_settling_leaves_two_minute_creep_behind() {
     let outcome = compensate_quick(&scenario, 7);
     let left = outcome.residual_later / PM;
     assert!((-11.5..=-9.3).contains(&left), "{left:.2} pm/s left");
+}
+
+/// With the loop off Z stands still, and the drift would read as none.
+#[test]
+fn drift_is_not_measured_with_the_loop_off() {
+    let mut controller = GuardedController::new(Box::new(MockController::builder().build()));
+    controller
+        .set_controller_enabled(ControllerId::Z, false)
+        .unwrap();
+    let (events, stop) = (EventBus::new(), ShutdownFlag::new());
+    let mut run = |op| {
+        let params = DriftParams {
+            op,
+            ..DriftParams::default()
+        };
+        let mut routine = DriftRoutine::new(Z, params);
+        run_routine(&mut controller, &events, &stop, &mut routine)
+    };
+    for op in [DriftOp::Measure, DriftOp::Compensate] {
+        assert!(matches!(run(op), Err(SpmError::NotReady(_))));
+    }
+    run(DriftOp::Status).unwrap();
 }

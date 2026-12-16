@@ -191,7 +191,8 @@ Every "Read Δf" is the stable read from [Measuring](#measuring).
 ```mermaid
 stateDiagram-v2
     direction TB
-    [*] --> Init
+    [*] --> Init: both loops of the PLL on
+    [*] --> Failed: one is off
     Init: Init<br/>bias, setpoint, Z preset,<br/>calibrated approach
     Init --> InitialRead
     Init --> Failed: approach timeout,<br/>safe-tip trip, bad Z preset

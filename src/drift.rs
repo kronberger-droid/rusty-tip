@@ -21,6 +21,7 @@ use crate::action::drift::CompensateDrift;
 pub use crate::action::drift::SettleMode;
 use crate::event::Event;
 use crate::experiment_log::{LogEvent, ToolSchema};
+use crate::machine_state::Requirement;
 use crate::routine::{ExitPolicy, Outcome, Routine, Rt, RunSetup};
 use crate::signal_registry::SignalIndex;
 use crate::spm_controller::{DriftComp, SpmController};
@@ -45,6 +46,12 @@ pub enum DriftOp {
     /// Switch compensation off. The velocities are kept, so `Status` still
     /// shows what was last applied.
     Off,
+}
+
+impl DriftOp {
+    fn measures(self) -> bool {
+        matches!(self, Self::Measure | Self::Compensate)
+    }
 }
 
 fn default_window_ms() -> u64 {
@@ -237,6 +244,15 @@ impl Routine for DriftRoutine {
         "drift"
     }
 
+    /// The drift is read off the Z the loop holds the tip at.
+    fn requires(&self) -> Vec<Requirement> {
+        if self.params.op.measures() {
+            vec![Requirement::FeedbackOn]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn run_setup(&self) -> RunSetup {
         RunSetup::NONE
     }
@@ -247,8 +263,7 @@ impl Routine for DriftRoutine {
 
     fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError> {
         let p = self.params.clone();
-        let measures = matches!(p.op, DriftOp::Measure | DriftOp::Compensate);
-        if measures && p.require_stream && !rt.controller().streams_signal(self.z) {
+        if p.op.measures() && p.require_stream && !rt.controller().streams_signal(self.z) {
             return Err(SpmError::Workflow(format!(
                 "the data stream does not carry Z (signal {}); add it to the TCP channel \
                  mapping and reconnect, or allow polling",
