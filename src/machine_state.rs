@@ -134,9 +134,8 @@ pub struct MachineState {
     pub z_m: Option<f64>,
 
     // Remembered, since the controller cannot say. Kept by `refresh`.
-    /// Z when the loop was last seen closed, the height a dip counts from.
-    /// Stale after a withdraw or a coarse step, so whoever does either has to
-    /// clear it.
+    /// Z when the loop last held the tip at the surface, the height a dip
+    /// counts from. Gone after a withdraw, an approach or a coarse step.
     pub last_feedback_z_m: Option<f64>,
     pub engagement: Option<Engagement>,
     pub contact_suspected: Option<bool>,
@@ -159,8 +158,8 @@ impl MachineState {
 
         let feedback = match known(controller.z_controller_status())? {
             Some(status) => {
-                self.saw_z_status(&status);
-                known(read_feedback(controller, &status))?.flatten()
+                self.saw_z_status(status);
+                known(read_feedback(controller, status))?.flatten()
             }
             None => None,
         };
@@ -174,7 +173,8 @@ impl MachineState {
 
         (self.feedback, self.bias_v, self.scan_running) = (feedback, bias_v, scan_running);
         (self.pll, self.z_m) = (pll, z_m);
-        if matches!(self.feedback, Some(Feedback::On { .. })) && z_m.is_some() {
+        let landed = self.engagement != Some(Engagement::Approaching);
+        if landed && matches!(self.feedback, Some(Feedback::On { .. })) && z_m.is_some() {
             self.last_feedback_z_m = z_m;
         }
         Ok(())
@@ -201,8 +201,8 @@ impl MachineState {
     }
 
     /// A tripped safe-tip has pulled the tip back by itself.
-    pub(crate) fn saw_z_status(&mut self, status: &ZControllerStatus) {
-        if matches!(status, ZControllerStatus::SafeTip) {
+    pub(crate) fn saw_z_status(&mut self, status: ZControllerStatus) {
+        if status == ZControllerStatus::SafeTip {
             self.moved_away(Some(Engagement::Withdrawn));
         }
     }
@@ -242,7 +242,7 @@ fn known<T>(read: Result<T, SpmError>) -> Result<Option<T>, SpmError> {
 /// `None` while the loop is held or changing over.
 fn read_feedback(
     controller: &mut dyn SpmController,
-    status: &ZControllerStatus,
+    status: ZControllerStatus,
 ) -> Result<Option<Feedback>, SpmError> {
     Ok(match status {
         ZControllerStatus::On => match controller.read_controller(ControllerId::Z)?.params {

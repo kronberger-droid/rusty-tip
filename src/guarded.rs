@@ -313,7 +313,7 @@ impl SpmController for GuardedController {
 
     fn z_controller_status(&mut self) -> Result<ZControllerStatus> {
         let status = self.inner.z_controller_status()?;
-        self.state.saw_z_status(&status);
+        self.state.saw_z_status(status);
         Ok(status)
     }
 

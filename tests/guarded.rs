@@ -231,3 +231,16 @@ fn a_tripped_safe_tip_is_noticed_by_a_refresh_and_by_a_status_read() {
         assert_eq!(controller.state().last_feedback_z_m, None);
     }
 }
+
+/// The loop is on all the way down, and a dip is counted from this height.
+#[test]
+fn the_height_during_an_approach_is_not_the_surface() {
+    let mut controller = guarded(mock(-1.0).approach_takes_polls(1));
+    controller.auto_approach(false, WAIT).unwrap();
+    controller.refresh(Some(FREQ_SHIFT)).unwrap();
+    assert_eq!(controller.state().last_feedback_z_m, None);
+
+    while controller.auto_approach_running().unwrap() {}
+    controller.refresh(Some(FREQ_SHIFT)).unwrap();
+    assert!(controller.state().last_feedback_z_m.is_some());
+}
