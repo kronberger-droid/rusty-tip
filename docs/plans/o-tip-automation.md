@@ -1,9 +1,9 @@
 # Plan: the O-tip automation, in what order and by whom
 
-> **Plan, not built.** Agreed on 2026-12-16.
+> **Partly built.** Agreed on 2026-12-16.
 > The routine itself is in [o-tip-pickup.md](o-tip-pickup.md); where the two differ, this page is newer.
 
-The goal is the whole chain unattended, first on the mock: tip preparation, pickup, a judgement from the first scan lines, and a close-up of the result.
+The goal is the whole chain unattended, first on the mock: tip preparation, pickup, a check on a scan, and a close-up of the result.
 Labels come afterwards, by hand: a good fingerprint is one with good resolution.
 
 ## Decisions
@@ -20,7 +20,7 @@ Every miss goes 100 pm deeper, up to a limit.
 All of it is configurable.
 
 **Going on after a dip.**
-The routine goes on when there is no contact, the mean frequency shift during the scan is in range, and the scan shows periodicity.
+The routine goes on when there is no contact, the dip changed the frequency shift, and its mean during the scan after is in range.
 One in five tips rejected for another reason than contact still gets its close-up, so the set has bad examples.
 
 **Close-up.**
@@ -29,6 +29,8 @@ Every line is stored with its height.
 A multi-pass version with a fixed offset may follow.
 
 **Line classifier.**
+On hold until there are labels: the pickup does not use one, and collects both kinds of tip.
+What follows is the plan for then.
 After every scan line it scores the tip, with the lines from before the dip in memory.
 The classifier names its labels and the channels it needs; the routine names the label it goes by and the threshold.
 The pickup needs one label, is this an O tip, and others can follow without a new interface.
@@ -67,8 +69,8 @@ Then four parts that can go on side by side:
 |---|---|---|
 | A | PLL guard in tip prep, and the rules enforced on every routine | `tip_prep/`, `routine/`, `control/limits.rs` |
 | B | Mock with Cu and O images that change after a dip, and replay of frames from a local folder | `mock_controller` |
-| C | Simple score per line, and the process boundary | `line_classifier` |
-| D | Search for Cu frames, then simple score against transformer | spm-transformer-rs, no code here |
+| C (on hold) | Simple score per line, and the process boundary | `line_classifier` |
+| D (on hold) | Search for Cu frames, then simple score against transformer | spm-transformer-rs, no code here |
 
 Then the pickup routine with its close-up, which needs A and B, and last the job that joins it to tip preparation.
 

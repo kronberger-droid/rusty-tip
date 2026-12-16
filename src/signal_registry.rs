@@ -396,6 +396,13 @@ impl SignalRegistry {
             .map(|(_, v)| v)
     }
 
+    /// [`get_by_name`](Self::get_by_name) for a signal one cannot do without.
+    pub fn require(&self, name: &str) -> Result<SignalIndex, SpmError> {
+        self.get_by_name(name)
+            .map(Signal::signal_index)
+            .ok_or_else(|| SpmError::Workflow(format!("the controller has no {name} signal")))
+    }
+
     /// Get signal by Nanonis index, returning the new Signal type
     pub fn get_by_index(&self, index: u8) -> Option<&Signal> {
         self.0.values().find(|signal| signal.index == index)

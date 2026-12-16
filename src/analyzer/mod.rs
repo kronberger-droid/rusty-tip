@@ -1,5 +1,6 @@
 pub mod cuox_rows;
 pub mod rolling_ellipsoid;
+pub mod rows;
 
 pub use cuox_rows::CuoxRowDetector;
 pub use rolling_ellipsoid::{Border, GridSpacing, RollingEllipsoid, vertical_clearance};

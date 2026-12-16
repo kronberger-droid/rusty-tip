@@ -30,7 +30,7 @@ A file that ends without `run_finished` was cut off: the process died or was kil
 | `controller` | what was learned at startup: the resolved signals with their indices and TCP channels, and the stream rate |
 | `schema` | the tool's declared custom events, see below |
 
-**`run_finished`**: `outcome` is `completed`, `stopped_by_user`, `cycle_limit`, `timed_out`, `error` or `panicked`; `detail` carries the limit or the error text; `duration` is milliseconds since the run started.
+**`run_finished`**: `outcome` is `completed`, `stopped_by_user`, `cycle_limit`, `timed_out`, `not_reached`, `error` or `panicked`; `detail` carries the limit, the reason or the error text; `duration` is milliseconds since the run started.
 
 **`action_started`**, **`action_completed`**, **`action_failed`**: one pair per action.
 `params` is the action's own fields (a `bias_pulse` has its `voltage`, `duration_ms`, `z_hold`, `absolute`), `output` is what it returned, `duration` is milliseconds, `error` is the failure text.
@@ -62,6 +62,7 @@ UPDATE_SNAPSHOTS=1 cargo test --test experiment_log
 That diff, committed with the change, is the format's changelog.
 
 Tip prep declares `tip_prep/cycle` (one per pulse cycle: cycle number, elapsed seconds, the frequency shift measured after the reposition, the pulse voltage as fired with its sign, whether it was sharp), `tip_prep/phase` (`pulsing`, `confirming`, `stability_check` with the baseline, `stable` or `unstable` with the final read), `tip_prep/max_pulse`, `tip_prep/contact` (one per site where the tip was in contact: the frequency shift, the PLL's limit, whether it was frozen, how many in a row), `tip_prep/config_reloaded` (a config applied mid-run), and `controller/applied` and `controller/read`.
+The pickup declares `pickup/state` (every state it entered), `pickup/dip` (place, depth, the frequency shift before and after, the stream during it), `pickup/scan` (mean frequency shift) and `pickup/end`.
 The routine harness adds `routine/cleanup_failed`, `routine/panicked`, `routine/stream_dump`, `routine/settings_loaded` and `routine/layout_loaded` to every routine's schema.
 The drift actions declare `drift/burst` (one per measurement burst of a compensation: its role, the velocity in effect, the drift measured and its standard error), which the drift routine includes.
 

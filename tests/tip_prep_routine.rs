@@ -995,6 +995,7 @@ fn outcome_name(o: &Outcome) -> &'static str {
         Outcome::StoppedByUser => "StoppedByUser",
         Outcome::CycleLimit(_) => "CycleLimit",
         Outcome::TimedOut(_) => "TimedOut",
+        Outcome::NotReached(_) => "NotReached",
     }
 }
 

@@ -66,8 +66,46 @@ pub trait ContactCheck: Send {
 
 /// Whether a frequency shift says contact: it sits at the PLL's limit, or it
 /// is one exact value over and over. Without a limit only the second tells.
-pub(crate) fn shift_in_contact(mean_hz: f64, frozen: bool, limit_hz: Option<f64>) -> bool {
+fn shift_in_contact(mean_hz: f64, frozen: bool, limit_hz: Option<f64>) -> bool {
     frozen || limit_hz.is_some_and(|limit| railed(mean_hz, limit))
+}
+
+/// Judges contact by the frequency shifts a routine reads for itself.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ShiftJudge {
+    /// `None` if the PLL does not say.
+    pub limit_hz: Option<f64>,
+}
+
+impl ShiftJudge {
+    /// Read the PLL's limit, and say what contact will be judged by.
+    pub fn read(controller: &mut dyn SpmController) -> Result<Self> {
+        let limit_hz = match controller.pll_limit_hz() {
+            Ok(hz) if hz.is_finite() && hz > 0.0 => {
+                log::info!("PLL limit: ±{hz:.2} Hz; a shift within 2 % of it counts as contact");
+                Some(hz)
+            }
+            Ok(hz) => {
+                log::warn!("PLL limit reads {hz} Hz; only a frozen shift counts as contact");
+                None
+            }
+            Err(e) if e.is_connection_error() => return Err(e),
+            Err(e) => {
+                log::warn!("PLL limit unknown ({e}); only a frozen shift counts as contact");
+                None
+            }
+        };
+        Ok(Self { limit_hz })
+    }
+
+    /// Whether a frequency shift says the PLL has lost the resonance, with
+    /// the tip on the surface most likely by touching it. The controller is
+    /// told, since a machine may have no check of its own.
+    pub fn in_contact(self, controller: &mut GuardedController, hz: f64, frozen: bool) -> bool {
+        let found = shift_in_contact(hz, frozen, self.limit_hz);
+        controller.report_contact(found);
+        found
+    }
 }
 
 /// Contact by a frequency shift at the PLL's limit, or a frozen one.

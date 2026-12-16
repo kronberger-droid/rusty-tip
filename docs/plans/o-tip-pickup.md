@@ -1,7 +1,7 @@
 # Plan: an O-terminated tip by dipping into the CuOx rows
 
-> **Plan, not built.** Pages in `docs/plans/` describe work in progress.
-> What rusty-tip does today is in the rest of `docs/`.
+> **Partly built.** The routine up to the scan after the dip is in `src/pickup/`; the fingerprint and the job that joins it to tip preparation are not.
+> Pages in `docs/plans/` describe work in progress.
 
 The sample is Cu(110) with CuOx added-row stripes.
 What was decided since, and the order of work, is in [o-tip-automation.md](o-tip-automation.md).
@@ -9,7 +9,7 @@ What was decided since, and the order of work, is in [o-tip-automation.md](o-tip
 The goal is a tip with a single O atom on the apex, picked up by dipping into an oxide row and then confirmed to be still sharp and symmetric.
 Today's tip preparation ([how it works](../tip-prep/algorithm.md)) becomes the first stage: "sharp and stable" is the precondition for the dip, not the end of the run.
 
-Related: [image-checks.md](image-checks.md) lists the options for judging the post-dip image.
+Related: [image-checks.md](image-checks.md) lists the options for judging the post-dip image, none of which the routine uses.
 
 ## The routine
 
@@ -17,71 +17,44 @@ Related: [image-checks.md](image-checks.md) lists the options for judging the po
 stateDiagram-v2
     direction TB
 
-    [*] --> Conditioning
+    [*] --> Overview: tip sharp
 
-    Conditioning: Conditioning<br/>Δf sharp + stable
-    Conditioning --> FindRows: sharp
-    Conditioning --> Cleanup: budget spent,<br/>error
+    Overview: Overview<br/>scan, find bands
+    Overview --> Dip: band found
+    Overview --> Overview: none,<br/>move to new area
 
-    FindRows: FindRows<br/>overview scan,<br/>find bands
-    FindRows --> Dip: band found
-    FindRows --> FindRows: none,<br/>move to new area
+    Dip: Dip<br/>Δf, Tip Shaper, Δf
+    Dip --> Dip: Δf unchanged,<br/>deeper, then next spot
+    Dip --> Check: Δf changed
 
-    Dip: Dip<br/>Tip Shaper into a row
-    Dip --> Image: Δf shift<br/>out of range
-    Dip --> Dip: Δf shift<br/>in range & dip deeper
+    Check: Check<br/>scan, mean Δf
+    Check --> Fingerprint: in range
 
-    Image: Image<br/>move off dip point,<br/>rescan frame
-    Image --> Classify: mean Δf in range
-    Image --> Conditioning: mean Δf out of range
-    Image --> Image: no CuOx row,<br/>rescan
-
-    Classify: Classify<br/>termination + symmetry
-    Classify --> Fingerprint: O-terminated
-    Classify --> Dip: metal
-
-    Fingerprint: Fingerprint
-    Fingerprint --> [*]: real run,<br/>good fingerprint
-    Fingerprint --> Conditioning: real run,<br/>bad fingerprint
-    Fingerprint --> [*]: test run,<br/>fingerprint saved
-
-    Cleanup: Cleanup
-    Cleanup --> [*]
+    Fingerprint: Fingerprint<br/>close-up, loop off
+    Fingerprint --> [*]
 
     classDef done fill:#d4edda,stroke:#2e7d32
-    classDef partial fill:#fff3cd,stroke:#b8860b
     classDef missing fill:#f8d7da,stroke:#b71c1c
-    class Conditioning,Cleanup done
-    class FindRows,Dip,Image partial
-    class Classify,Fingerprint missing
+    class Overview,Dip,Check done
+    class Fingerprint missing
 ```
 
-Green: exists in rusty-tip.
-Amber: building blocks exist, not wired.
-Red: does not exist yet.
+Green is built, red is not; until it is, a tip in range ends the run.
+Not drawn: contact ends the run from any state, and so do a mean Δf out of range, no change at any spot and depth, and no band in any area.
+All but the last say that the tip needs tip preparation next.
 
-- **Conditioning** is today's tip preparation.
-- **FindRows** runs `CuoxRowDetector` ([cuox-finder](../cuox-finder.md)) on an overview scan and picks a dip point on a band.
-  With no band it takes a coarse step to a new area.
-- **Dip** moves the tip over that point (`set_position`) and runs the Tip Shaper: feedback off, Z down by the dip depth, retract.
-  A Δf shift inside the range means nothing happened at the apex, so it dips again, deeper.
-- **Image** moves off the dip point and rescans.
-  A mean Δf out of range means the dip damaged the tip; a frame without a CuOx row is rescanned.
-- **Classify** is a quick gate: does the image look promising enough to take a fingerprint?
-  A metal tip means the pickup missed, so dip again.
-- **Fingerprint** decides whether the tip is good, against a reference fingerprint in a real run.
-  A bad one (blunt, double, tilted, a picked-up Cu cluster) goes back to Conditioning.
-  A test run records the fingerprint instead.
+- **Overview** scans with the loop closed and asks a `RowFinder` for bands.
+  `CuoxRowDetector` ([cuox-finder](../cuox-finder.md)) is the first one.
+  The spots to dip at are the middles of the bands, then places nearer to their ends.
+- **Dip** reads Δf at the spot with the loop closed, dips, and reads it again, the same way the stability check does.
+  Without a change it goes deeper at the same spot, up to a limit, every time 1 nm further along the band: a dip that touched leaves a mark without rows.
+  The stream during the dip is logged: a jump of Δf in it may show the pickup itself, but nothing is decided by it until there are real ones to look at.
+- **Check** scans with the tip the dip made and takes the mean Δf.
+- **What kind of tip it is stays open.**
+  Cu and O tips overlap in what they show, so the routine does not tell them apart and collects both for the labels.
 
-## What exists and what is missing
-
-| State | Exists today | Missing |
-|---|---|---|
-| FindRows | `scan_frame_data_grab`, `CuoxRowDetector` (bands with centre and edges, used offline by `cuox-finder`) | pixel → stage coordinates, choosing a point away from earlier dips |
-| Dip | `SpmController::tip_shaper` and the `TipShape` action (Nanonis Tip Shaper: feedback off, Z by `tip_lift_m`, bias, retract, restore) | a pickup preset: depth, bias, timing |
-| Image | scan handles | a scan-and-analyze step in a routine |
-| Classify | for termination, the profile across the rows against the bare Cu beside them: a nearly flat, dark band with a Cu tip, rows reaching close to the height of the Cu with an O tip, with some overlap; shape is left to the fingerprint | a texture score or a classifier that says whether a fingerprint is worth taking |
-| Fingerprint | nothing | what the fingerprint is, a reference to compare against, a threshold |
+What follows from what is one function without a controller, `next` in `src/pickup/machine.rs`.
+`PickupConfig` has the numbers.
 
 ## Labels from the fingerprint
 
@@ -117,11 +90,7 @@ Collecting needs it to carry on with the next dip or with Conditioning.
 
 ## What this changes structurally
 
-- Everything after Conditioning needs **images**, not just one Δf value.
-  Today's runner never scans for evaluation, only during the stability sweep.
-  Each image state is scan → analyzer → decision.
-  The `Analyzer` trait already has that shape and stays free of hardware.
-- Classify only needs *is this an O tip*, check A in [image-checks.md](image-checks.md).
+- A gate before the fingerprint would only need *is this an O tip*, check A in [image-checks.md](image-checks.md).
   Whether there is a checkerboard does not settle it, since some Cu tips show one too.
   *Does it look right*, check B, is left to the fingerprint, and worth adding only if fingerprints cost too much time on badly shaped tips.
 - Should check B be needed, co-tip-net's `SYMMETRY_PLAN.md` found that the inertia ratio and rotational autocorrelation do not separate good from bad CO tips.
@@ -132,13 +101,10 @@ Collecting needs it to carry on with the next dip or with Conditioning.
 
 ## Open questions
 
-1. Dip parameters: fixed depth and bias, or a strategy that goes deeper with each failed attempt, like the pulse strategies?
-2. Where on the row: band centre or edge?
-   And how far from earlier dip marks?
-3. Does the dip itself reshape the apex enough that Conditioning first is wasted, or is a sharp metal tip a precondition for a clean pickup?
-4. Do we only check the tip after the pickup ("still sharp"), or also gate the dip on an image of the Cu tip?
-5. On a bad shape: can the O be dropped (pulse over clean Cu) and the dip retried, or is it always back to Conditioning?
-6. Budgets: does the pickup share the cycle and time budget with conditioning, or get its own?
-   `Dip → Dip` and `FindRows → FindRows` need a retry limit either way.
-7. What is the fingerprint: an image, a Δf(z) curve, a set of scores?
+1. Does the dip itself reshape the apex enough that Conditioning first is wasted, or is a sharp metal tip a precondition for a clean pickup?
+2. On a bad shape: can the O be dropped (pulse over clean Cu) and the dip retried, or is it always back to Conditioning?
+3. What is the fingerprint: an image, a Δf(z) curve, a set of scores?
    And what counts as a match?
+   When does the close-up stop?
+4. How large is the change of Δf of a real pickup?
+   0.2 Hz is a guess.
