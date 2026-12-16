@@ -7,7 +7,7 @@ use std::sync::Arc;
 use nanonis_rs::Position;
 
 use common::{CURRENT, FREQ_SHIFT, Fixed, Z, guarded, inert, middle, plain, recorded};
-use rusty_tip::analyzer::cuox_rows::CuoxRowDetector;
+use rusty_tip::analyzer::cuox_mask::CuoxMaskFinder;
 use rusty_tip::analyzer::rows::RowFinder;
 use rusty_tip::config::AppConfig;
 use rusty_tip::event::EventAccumulator;
@@ -226,24 +226,30 @@ fn the_log_has_every_dip_with_the_shift_around_it() {
     assert!(dips[0].before_hz > -0.7 && dips[0].after_hz < -1.9);
 }
 
-/// With the finder there is, on rows that run at an angle: a mix-up of the
-/// axes would miss the band. Only the first spot, since this finder reports
-/// the two edges of some bands as bands of their own.
+/// With the finder `o-tip` uses, on rows that run at an angle: a mix-up of the
+/// axes would miss the band. Where Z counts toward the surface the image is
+/// upside down, and the Cu between two bands would look like one.
 #[test]
 fn a_found_band_is_where_the_tip_dips() {
-    let mut scenario = SurfaceScenario::default().dips(inert());
-    scenario.surface.rows_angle_deg = 60.0;
-    let mut setup = Setup {
-        scenario,
-        finder: Box::new(CuoxRowDetector::default()),
-        ..Setup::new(inert())
-    };
-    setup.config.scan_pixels = 256;
-    let run = setup.run();
-    let first = &run.obs.dips[0];
-    assert!(first.in_band, "{first:?}");
-    let Position { x, y } = first.position;
-    assert!(x.abs() > 1e-9 && y.abs() > 1e-9, "{first:?}");
+    for toward in [TowardSurface::Decreasing, TowardSurface::Increasing] {
+        let mut scenario = SurfaceScenario::default().dips(inert());
+        scenario.surface.rows_angle_deg = 60.0;
+        let mut setup = Setup {
+            scenario,
+            finder: Box::new(CuoxMaskFinder::default()),
+            toward,
+            ..Setup::new(inert())
+        };
+        setup.config.scan_pixels = 256;
+        let run = setup.run();
+        assert!(!run.obs.dips.is_empty(), "{toward:?}: {:?}", run.end);
+        for dip in &run.obs.dips {
+            assert!(dip.in_band, "{toward:?}: {dip:?}");
+        }
+        // One band runs through the origin, where a mix-up would not show.
+        let off_axes = |p: &Position| p.x.abs() > 1e-9 && p.y.abs() > 1e-9;
+        assert!(run.obs.dips.iter().any(|dip| off_axes(&dip.position)));
+    }
 }
 
 /// For a job that has hours of tip prep to do first.

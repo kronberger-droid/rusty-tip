@@ -31,6 +31,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `CuoxMaskFinder` finds several rows of different width, rows that end in the frame, and says when there are none.
   `--overlay` and `--mask` write pictures to check it by.
   Images still go to `CuoxRowDetector`, as before.
+- **`o-tip` finds its bands with `CuoxMaskFinder`.**
+  The pickup turns the image over where Z counts toward the surface, or the Cu between two bands would be taken for one.
+  The mock draws its bands 50 pm deep instead of 100 pm, as real scans show them.
 - **Shared types for the tip-safety rules and the O-tip routine.**
   - `machine_state` holds `MachineState` (the Z loop and what it regulates on, bias, scan, PLL, Z, contact, tip), `Command` and `Rule` for refusing an operation before it is sent, and `Requirement` for what a routine needs to start.
     An unknown fact counts as unsafe.
