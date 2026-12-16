@@ -26,10 +26,13 @@ pub struct DipEvent {
     pub y_m: f64,
     /// How far past the height the Z loop held, in metres.
     pub depth_m: f64,
-    /// Frequency shift in Hz, at this spot with the loop closed.
-    pub before_hz: f64,
-    pub after_hz: f64,
-    /// Whether the reading after the dip passed the noise and drift gates.
+    /// Frequency shift in Hz, at this spot with the loop closed, read twice.
+    pub before_hz: [f64; 2],
+    pub after_hz: [f64; 2],
+    /// The gap between the two pairs in Hz, 0 if they overlap. The dip
+    /// counts by this.
+    pub change_hz: f64,
+    /// Whether both readings after the dip passed the noise and drift gates.
     pub after_stable: bool,
     /// The stream during the dip, where there is one. A jump of the
     /// frequency shift in it may show the pickup itself; nothing is decided

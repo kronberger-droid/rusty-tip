@@ -52,6 +52,7 @@ struct Setup {
     sharp: bool,
     /// Have the guard go by the current, and take this one for contact.
     contact_current_a: Option<f64>,
+    noise_hz: f64,
 }
 
 impl Setup {
@@ -64,6 +65,7 @@ impl Setup {
             max_dip_m: Some(800e-12),
             sharp: true,
             contact_current_a: None,
+            noise_hz: 0.0,
         }
     }
 
@@ -74,9 +76,12 @@ impl Setup {
             app.safety.contact_check = ContactSignal::Current;
             app.safety.contact_current_a = self.contact_current_a;
         }
+        // The waits between retries are real time.
+        app.tip_prep.signal_stability.read_retry_count = 0;
         let mock = MockController::builder()
             .freq_shift_index(FREQ_SHIFT)
             .surface(Z, self.scenario)
+            .sample_noise_hz(self.noise_hz)
             .z_toward_surface(self.toward)
             .build();
         let obs = mock.observations();
@@ -188,6 +193,20 @@ fn a_short_band_gets_as_many_spots_as_it_has_room_for() {
     assert_eq!(on_band_of(16.0), (PickupEnd::NoChange, 15));
 }
 
+/// The gates let 1.5 Hz of scatter through. An unchanged tip is in range, so
+/// nothing after the dip would stop it.
+#[test]
+fn noise_does_not_pass_for_a_change() {
+    for noise_hz in [1.0, 1.4] {
+        let run = Setup {
+            noise_hz,
+            ..Setup::new(inert())
+        }
+        .run();
+        assert_eq!(run.end, Some(PickupEnd::NoChange), "{noise_hz}");
+    }
+}
+
 #[test]
 fn a_damaged_tip_goes_back_to_tip_prep() {
     let damaging = |stays_railed| {
@@ -276,7 +295,8 @@ fn the_log_has_every_dip_with_the_shift_around_it() {
     assert_eq!(dips.len(), 1);
     assert!((dips[0].depth_m - 400e-12).abs() < 1e-15);
     // Cu and O tips of the plain scenario.
-    assert!(dips[0].before_hz > -0.7 && dips[0].after_hz < -1.9);
+    assert!(dips[0].before_hz.iter().all(|hz| *hz > -0.7));
+    assert!(dips[0].after_hz.iter().all(|hz| *hz < -1.9));
 }
 
 /// With the finder `o-tip` uses, on rows that run at an angle: a mix-up of the

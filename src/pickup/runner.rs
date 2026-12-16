@@ -277,9 +277,15 @@ impl<'a> Pickup<'a> {
 
     fn dip(&mut self, rt: &mut Rt, at: Position, dip: usize) -> Result<Seen, SpmError> {
         rt.tip()?.move_to(at)?;
-        let before = self.read_shift(rt)?;
-        if self.contact(rt, before.value, before.frozen) {
-            return Ok(Seen::Contact);
+        // Twice, since one reading alone can be off by as much as a dip
+        // changes.
+        let mut before_hz = [0.0; 2];
+        for hz in &mut before_hz {
+            let read = self.read_shift(rt)?;
+            if self.contact(rt, read.value, read.frozen) {
+                return Ok(Seen::Contact);
+            }
+            *hz = read.value;
         }
 
         let depth_m = self.config.depth_m(dip);
@@ -296,24 +302,27 @@ impl<'a> Pickup<'a> {
         self.dips.push(at);
         let trace = rt.controller().stream_since(started);
 
-        let after = self.read_shift(rt)?;
-        let hz = after.value - before.value;
+        let after = [self.read_shift(rt)?, self.read_shift(rt)?];
+        let after_hz = after.map(|read| read.value);
+        let hz = change(before_hz, after_hz);
         log::info!(
-            "Dip to {:.0} pm: {:.3} Hz -> {:.3} Hz",
+            "Dip to {:.0} pm: {before_hz:.3?} Hz -> {after_hz:.3?} Hz, a change of {hz:.3} Hz",
             depth_m * 1e12,
-            before.value,
-            after.value
         );
         rt.emit(Event::typed(&DipEvent {
             x_m: at.x,
             y_m: at.y,
             depth_m,
-            before_hz: before.value,
-            after_hz: after.value,
-            after_stable: after.stable,
+            before_hz,
+            after_hz,
+            change_hz: hz,
+            after_stable: after.iter().all(|read| read.stable),
             trace,
         }));
-        Ok(if self.contact(rt, after.value, after.frozen) {
+        let in_contact = after
+            .iter()
+            .any(|read| self.contact(rt, read.value, read.frozen));
+        Ok(if in_contact {
             Seen::Contact
         } else {
             Seen::Change { hz }
@@ -346,6 +355,20 @@ impl<'a> Pickup<'a> {
             mean_freq_shift_hz: mean_hz,
         }));
         Ok(mean_hz)
+    }
+}
+
+/// By how much the readings after a dip differ from those before for certain:
+/// the gap between the two pairs, or 0 if they overlap.
+fn change(before: [f64; 2], after: [f64; 2]) -> f64 {
+    let low = |[a, b]: [f64; 2]| a.min(b);
+    let high = |[a, b]: [f64; 2]| a.max(b);
+    if low(after) > high(before) {
+        low(after) - high(before)
+    } else if high(after) < low(before) {
+        high(after) - low(before)
+    } else {
+        0.0
     }
 }
 
@@ -398,5 +421,22 @@ impl Routine for Pickup<'_> {
                 rt.scan()?.set_buffer(&buffer)
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::change;
+
+    #[test]
+    fn only_the_gap_between_the_readings_counts() {
+        for (before, after, expected) in [
+            ([-1.0, -1.5], [-3.0, -2.0], -0.5),
+            ([-2.0, -3.0], [-1.0, -1.5], 0.5),
+            ([-1.0, -2.0], [-1.5, -4.0], 0.0),
+            ([-1.0, -2.0], [-1.5, -1.5], 0.0),
+        ] {
+            assert_eq!(change(before, after), expected, "{before:?} {after:?}");
+        }
     }
 }

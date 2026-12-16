@@ -43,7 +43,7 @@ pub struct PickupConfig {
     /// shift is read.
     pub settle_ms: u64,
     /// Change of the frequency shift from which a dip has done something to
-    /// the tip.
+    /// the tip, between the nearest of two readings before and two after.
     pub min_change_hz: f64,
     /// Mean frequency shift of a scan, lowest and highest, for a tip that
     /// survived. Wide on purpose.
@@ -75,7 +75,7 @@ impl Default for PickupConfig {
             step_along_m: 1e-9,
             ramp_ms: 200,
             settle_ms: 500,
-            min_change_hz: 0.2,
+            min_change_hz: 0.4,
             freq_shift_bounds: [-5.0, 0.0],
             close_up_height_m: 6e-9,
             close_up_margin_m: 2e-9,
