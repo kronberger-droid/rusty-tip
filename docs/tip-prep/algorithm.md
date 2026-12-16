@@ -32,6 +32,8 @@ Each cycle, in order:
 
 1. **Pulse** with the voltage the pulse method chose from the last reading (see the [configuration reference](config.md) for the three strategies), with the z-controller held.
    The reading behind the first pulse is the one taken after the initial approach; behind the first pulse after a stability reset, one taken at the fresh site the reset repositioned to.
+   With `TipPrep::pulse_first` the first pulse fires even at a sharp tip.
+   The `o-tip` job asks for it after a pickup in which no dip changed the tip, which would come back as it was otherwise.
 2. **Settle**, then **reposition immediately**: withdraw, step the coarse motors, re-approach.
    The tip leaves the pulse site as fast as possible, since continued interaction with the pulsed spot can change the apex again.
 3. **Measure** the frequency shift at the fresh position.
