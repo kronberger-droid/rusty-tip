@@ -15,7 +15,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - `line_classifier` holds `LineClassifier`, which scores the tip after every scan line and remembers the lines before a dip, and a `ScriptedClassifier` for tests.
     The classifier names its labels and the channels it needs, so it is not tied to the O tip.
   - `SpmController` gains `z_position`, `set_z_position` (refused while the Z-controller is on) and `pll_limit_hz`, with defaults that report them as unsupported.
-- **Breaking (library):** `SpmError` has a new variant, `Refused`.
+- **A time limit for a whole run.**
+  `ShutdownFlag::with_deadline` returns a flag that also stops when the time is up, and shares stop requests with the one it was made from.
+  Handed to several routines in turn it bounds them together, where `max_duration_secs` bounds only tip prep.
+  It is seen wherever a stop request is, also in the middle of a cycle, and the routine ends as `Outcome::TimedOut`.
+- **Breaking (library):** `SpmError` has two new variants, `Refused` and `RunLimit`.
 
 ### Removed
 

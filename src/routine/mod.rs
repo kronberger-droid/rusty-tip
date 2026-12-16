@@ -94,7 +94,7 @@ pub enum Outcome {
     StoppedByUser,
     /// The cycle budget ran out first.
     CycleLimit(usize),
-    /// The time budget ran out first.
+    /// The time budget ran out first, the routine's own or the run's.
     TimedOut(Duration),
 }
 
@@ -212,7 +212,8 @@ pub trait Routine {
     ///
     /// Return `Err(SpmError::ShutdownRequested)` freely from anywhere inside
     /// (it is what `rt.settle` and `rt.check_shutdown` produce); the harness
-    /// converts it to `Ok(Outcome::StoppedByUser)`.
+    /// converts it to `Ok(Outcome::StoppedByUser)`, and `SpmError::RunLimit`,
+    /// from the same two, to `Ok(Outcome::TimedOut)`.
     fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError>;
 
     /// What the harness sets on the controller before `run`, and restores
@@ -236,7 +237,8 @@ pub trait Routine {
 /// [`ExitPolicy`] says (best effort, logged on failure), dumps the stream
 /// buffer into the log, restores safe-tip and calls `teardown()`, so an
 /// error mid-routine never leaves the tip engaged on the surface. A shutdown
-/// request surfaces as `Ok(Outcome::StoppedByUser)`, never as an error.
+/// request surfaces as `Ok(Outcome::StoppedByUser)`, never as an error, and
+/// a time limit on `shutdown` as `Ok(Outcome::TimedOut)`.
 ///
 /// "Regardless" includes panics: the routine runs inside
 /// [`catch_unwind`](panic::catch_unwind), so a panicking routine is cleaned
@@ -335,6 +337,7 @@ pub fn run_routine(
 
     let caught = caught.map(|r| match r {
         Err(SpmError::ShutdownRequested) => Ok(Outcome::StoppedByUser),
+        Err(SpmError::RunLimit(limit)) => Ok(Outcome::TimedOut(limit)),
         other => other,
     });
     let (outcome, detail) = match &caught {
