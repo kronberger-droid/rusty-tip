@@ -46,6 +46,7 @@ All but the last say that the tip needs tip preparation next.
 - **Overview** scans with the loop closed and asks a `RowFinder` for bands.
   `o-tip` uses `CuoxMaskFinder` ([cuox-finder](../cuox-finder.md)).
   The spots to dip at are the middles of the bands, then places nearer to their ends.
+  Each has room for all its dips, on the band and clear of the other spots; a band too short for one is left out.
 - **Dip** reads Δf at the spot with the loop closed, dips, and reads it again, the same way the stability check does.
   Without a change it goes deeper at the same spot, up to a limit, every time 1 nm further along the band: a dip that touched leaves a mark without rows.
   The stream during the dip is logged: a jump of Δf in it may show the pickup itself, but nothing is decided by it until there are real ones to look at.

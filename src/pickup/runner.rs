@@ -8,7 +8,7 @@ use nanonis_rs::scan::ScanFrame;
 use super::PickupConfig;
 use super::events::{CloseUpEvent, DipEvent, EndEvent, ScanEvent, StateEvent};
 use super::machine::{PickupEnd, Seen, State, Step, next};
-use super::sites::{CloseUp, Site, close_up_frame, sites};
+use super::sites::{CloseUp, MARK_M, Site, close_up_frame, sites};
 use crate::action::scan::ScanDirectionParam;
 use crate::action::signals::StableRead;
 use crate::analyzer::rows::{Band, RowFinder};
@@ -204,6 +204,7 @@ impl<'a> Pickup<'a> {
                     &found.frame,
                     found.pixels,
                     self.config.max_spots,
+                    self.config.reach_m(),
                 );
                 Ok(Seen::Sites(self.sites.len()))
             }
@@ -246,7 +247,7 @@ impl<'a> Pickup<'a> {
         let want = CloseUp {
             height_m: self.config.close_up_height_m,
             margin_m: self.config.close_up_margin_m,
-            clearance_m: 1e-9,
+            clearance_m: MARK_M,
         };
         match close_up_frame(&found.bands, &found.frame, found.pixels, &self.dips, want) {
             Some(frame) => rt.emit(Event::typed(&CloseUpEvent {

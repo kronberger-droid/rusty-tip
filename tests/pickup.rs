@@ -8,7 +8,7 @@ use nanonis_rs::Position;
 
 use common::{CURRENT, FREQ_SHIFT, Fixed, Z, guarded, inert, middle, plain, recorded};
 use rusty_tip::analyzer::cuox_mask::CuoxMaskFinder;
-use rusty_tip::analyzer::rows::RowFinder;
+use rusty_tip::analyzer::rows::{Band, RowFinder};
 use rusty_tip::config::{AppConfig, ContactSignal};
 use rusty_tip::event::EventAccumulator;
 use rusty_tip::limits::Limits;
@@ -155,6 +155,37 @@ fn misses_go_deeper_then_to_the_next_spot() {
     assert_eq!(depths_pm(&run.obs), [spot, spot, spot].concat());
     // Every one into fresh rows, and not into the mark of one before.
     assert!(run.obs.dips.iter().all(|dip| dip.touched && dip.in_band));
+}
+
+/// A band that ends in the image. The mock's own goes on past it, so where
+/// the dips go is counted here.
+#[test]
+fn a_short_band_gets_as_many_spots_as_it_has_room_for() {
+    let on_band_of = |length_nm: f64| {
+        let half = length_nm / 20.0 * 64.0 / 2.0;
+        let run = Setup {
+            finder: Box::new(Fixed(vec![Band {
+                from: (32.0, 32.0 - half),
+                to: (32.0, 32.0 + half),
+                width: 16.0,
+            }])),
+            config: PickupConfig {
+                max_areas: 1,
+                ..config()
+            },
+            ..Setup::new(inert())
+        }
+        .run();
+        for (i, dip) in run.obs.dips.iter().enumerate() {
+            assert!(dip.position.y.abs() < length_nm * 0.5e-9, "{dip:?}");
+            assert!(dip.in_band, "into the mark of an earlier one: {i}");
+        }
+        (run.end.unwrap(), run.obs.dips.len())
+    };
+    assert_eq!(on_band_of(4.0), (PickupEnd::NoBands, 0));
+    assert_eq!(on_band_of(6.0), (PickupEnd::NoChange, 5));
+    assert_eq!(on_band_of(11.0), (PickupEnd::NoChange, 10));
+    assert_eq!(on_band_of(16.0), (PickupEnd::NoChange, 15));
 }
 
 #[test]

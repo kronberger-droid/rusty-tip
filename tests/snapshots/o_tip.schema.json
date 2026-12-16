@@ -1242,7 +1242,7 @@
               },
               {
                 "const": "no_bands",
-                "description": "No band in any area.",
+                "description": "No band in any area, or none long enough for the dips at a spot.",
                 "type": "string"
               }
             ]

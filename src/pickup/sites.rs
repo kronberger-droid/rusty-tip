@@ -5,11 +5,22 @@ use nanonis_rs::scan::ScanFrame;
 
 use crate::analyzer::rows::Band;
 
-/// A place to dip at, and the way the band runs there.
+/// Distance to keep from the mark of a dip. The rows are gone there.
+pub(super) const MARK_M: f64 = 1e-9;
+
+/// How far the dips stay from the ends of a band.
+const END_M: f64 = 0.5e-9;
+
+/// Length a band needs for one spot whose dips cover `reach_m`.
+pub(super) fn shortest_band(reach_m: f64) -> f64 {
+    reach_m + 2.0 * END_M
+}
+
+/// Where the dips of one spot start, and the way they go along the band.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Site {
     at: Position,
-    /// Unit vector, zero for a band without a length.
+    /// Unit vector.
     along: (f64, f64),
 }
 
@@ -24,32 +35,65 @@ impl Site {
 }
 
 /// Up to `count` places to dip at: the middle of every band first, then
-/// nearer to their ends.
+/// nearer to their ends. The dips at one go on for `reach_m` along the band,
+/// and all of that lies on it and clear of the other places. A band with no
+/// room for that gets none.
 pub(super) fn sites(
     bands: &[Band],
     frame: &ScanFrame,
-    (width, lines): (usize, usize),
+    pixels: (usize, usize),
     count: usize,
+    reach_m: f64,
 ) -> Vec<Site> {
-    let along = [0.5, 0.25, 0.75, 0.375, 0.625, 0.125, 0.875];
-    along
+    let on_bands: Vec<Vec<Site>> = bands
         .iter()
-        .flat_map(|part| bands.iter().map(move |band| (part, band)))
-        .map(|(part, Band { from, to, .. })| {
-            let point = |part: f64| {
-                let column = from.0 + part * (to.0 - from.0);
-                let row = from.1 + part * (to.1 - from.1);
-                on_sample(frame, column / width as f64, row / lines as f64)
-            };
-            let (start, end) = (point(0.0), point(1.0));
-            let (x, y) = (end.x - start.x, end.y - start.y);
-            let length = x.hypot(y).max(f64::MIN_POSITIVE);
-            Site {
-                at: point(*part),
-                along: (x / length, y / length),
-            }
+        .map(|band| {
+            let (first, length) = start_and_length(band, frame, pixels);
+            starts(length, reach_m, count)
+                .into_iter()
+                .map(|start_m| Site {
+                    at: first.shifted(start_m),
+                    ..first
+                })
+                .collect()
         })
+        .collect();
+    (0..count)
+        .flat_map(|rank| on_bands.iter().filter_map(move |sites| sites.get(rank)))
+        .copied()
         .take(count)
+        .collect()
+}
+
+/// The start of a band on the sample, and its length.
+fn start_and_length(band: &Band, frame: &ScanFrame, (width, lines): (usize, usize)) -> (Site, f64) {
+    let point =
+        |(column, row): (f64, f64)| on_sample(frame, column / width as f64, row / lines as f64);
+    let (at, end) = (point(band.from), point(band.to));
+    let (x, y) = (end.x - at.x, end.y - at.y);
+    let length = x.hypot(y);
+    let along = (x / length, y / length);
+    (Site { at, along }, length)
+}
+
+/// Where along a band of this length up to `count` spots start, the one
+/// nearest to its middle first.
+fn starts(length_m: f64, reach_m: f64, count: usize) -> Vec<f64> {
+    // What rounding leaves of an exact fit still counts as one.
+    const SLACK_M: f64 = 1e-15;
+    let room = length_m - shortest_band(reach_m) + SLACK_M;
+    if room.is_nan() || room < 0.0 {
+        return Vec::new();
+    }
+    let pitch = reach_m + MARK_M;
+    let fit = ((room / pitch) as usize + 1).min(count);
+    let mut from_middle: Vec<f64> = (0..fit)
+        .map(|i| (i as f64 - (fit - 1) as f64 / 2.0) * pitch)
+        .collect();
+    from_middle.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+    from_middle
+        .into_iter()
+        .map(|offset| (length_m - reach_m) / 2.0 + offset)
         .collect()
 }
 
@@ -71,24 +115,20 @@ pub(super) struct CloseUp {
 pub(super) fn close_up_frame(
     bands: &[Band],
     image: &ScanFrame,
-    (width, lines): (usize, usize),
+    pixels: (usize, usize),
     dips: &[Position],
     want: CloseUp,
 ) -> Option<ScanFrame> {
     const STEP_M: f64 = 0.25e-9;
-    let m_per_px = f64::from(image.width_m) / width as f64;
+    let m_per_px = f64::from(image.width_m) / pixels.0 as f64;
     let mut best: Option<(f64, ScanFrame)> = None;
     for band in bands {
-        let point =
-            |(column, row): (f64, f64)| on_sample(image, column / width as f64, row / lines as f64);
-        let (start, end) = (point(band.from), point(band.to));
-        let (x, y) = (end.x - start.x, end.y - start.y);
-        let length = x.hypot(y);
+        let (start, length) = start_and_length(band, image, pixels);
         let room = length - want.height_m;
         if room.is_nan() || room < 0.0 {
             continue;
         }
-        let (x, y) = (x / length, y / length);
+        let (x, y) = start.along;
         // The frame turns clockwise, which takes up to (sin, cos). Either way
         // along the band will do, so it turns by a quarter at most.
         let mut angle = x.atan2(y).to_degrees();
@@ -101,7 +141,7 @@ pub(super) fn close_up_frame(
 
         for step in 0..=(room / STEP_M + 1e-6) as usize {
             let along = want.height_m / 2.0 + step as f64 * STEP_M;
-            let center = Position::new(start.x + along * x, start.y + along * y);
+            let center = start.shifted(along);
             // How far outside the frame the nearest dip is.
             let distance = dips
                 .iter()
@@ -178,14 +218,42 @@ mod tests {
             to: (column, 100.0),
             width: 10.0,
         };
-        let found = sites(&[upright(20.0), upright(80.0)], &frame, (100, 100), 3);
+        let bands = [upright(20.0), upright(80.0)];
+        let found = sites(&bands, &frame, (100, 100), 3, 2e-9);
         assert_eq!(found.len(), 3);
-        close(found[0].shifted(0.0), -3e-9, 0.0);
-        close(found[1].shifted(0.0), 3e-9, 0.0);
-        close(found[2].shifted(0.0), -3e-9, 2.5e-9);
-        // Along the band, which runs down the image.
-        close(found[0].shifted(1e-9), -3e-9, -1e-9);
-        assert!(sites(&[], &frame, (100, 100), 3).is_empty());
+        // The middle of the three on a band, then the one before it. The
+        // dips go down the image, 1 nm to either side of the middle.
+        close(found[0].shifted(0.0), -3e-9, 1e-9);
+        close(found[0].shifted(2e-9), -3e-9, -1e-9);
+        close(found[1].shifted(0.0), 3e-9, 1e-9);
+        close(found[2].shifted(0.0), -3e-9, 4e-9);
+        assert!(sites(&[], &frame, (100, 100), 3, 2e-9).is_empty());
+    }
+
+    /// Whatever the length: on the band, and no dip in the mark of another.
+    #[test]
+    fn the_dips_stay_on_the_band_and_off_each_other() {
+        const REACH_M: f64 = 4e-9;
+        let mut most = 0;
+        for tenths_nm in 0..250 {
+            let length = f64::from(tenths_nm) * 1e-10;
+            let mut starts = starts(length, REACH_M, 3);
+            assert_eq!(starts.is_empty(), tenths_nm < 50, "{length}");
+            assert!(starts.len() >= most, "{length}");
+            most = starts.len();
+            starts.sort_by(f64::total_cmp);
+            for start in &starts {
+                let end = start + REACH_M;
+                assert!(*start > 0.49e-9 && end < length - 0.49e-9, "{length}");
+            }
+            for next in starts.windows(2) {
+                assert!(next[1] - next[0] > REACH_M + 0.99e-9, "{length}");
+            }
+        }
+        assert_eq!(most, 3);
+        assert!(starts(f64::NAN, REACH_M, 3).is_empty());
+        // Every dip at a spot into the mark of the one before.
+        assert_eq!(starts(1.5e-9, 0.0, 3).len(), 1);
     }
 
     const WANT: CloseUp = CloseUp {

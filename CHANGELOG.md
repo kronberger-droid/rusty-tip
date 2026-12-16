@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `routine::run_part` runs one of several routines of a job, and `GuardedController::within_limits` judges the depth of a dip too.
 - **The pickup routine, up to the scan after the dip.**
   `pickup::Pickup` dips a sharp tip into a band of CuOx rows until its frequency shift changes, deeper with every miss and then at the next spot, and checks on a scan that the mean shift is still in range.
+  All dips stay on the band and out of the marks of earlier ones, so with the default depths a band has to be 5 nm long.
   `Pickup::end` says how it ended and whether tip prep has to run next; the log has every state and dip.
   It needs a limits file whose `max_dip_m` allows the deepest dip.
   `analyzer::rows::RowFinder` is the trait for what finds the bands.
