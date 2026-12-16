@@ -6,12 +6,12 @@ use nanonis_rs::Position;
 use nanonis_rs::scan::ScanFrame;
 
 use super::PickupConfig;
-use super::events::{DipEvent, EndEvent, ScanEvent, StateEvent};
+use super::events::{CloseUpEvent, DipEvent, EndEvent, ScanEvent, StateEvent};
 use super::machine::{PickupEnd, Seen, State, Step, next};
-use super::sites::{Site, sites};
+use super::sites::{CloseUp, Site, close_up_frame, sites};
 use crate::action::scan::ScanDirectionParam;
 use crate::action::signals::StableRead;
-use crate::analyzer::rows::RowFinder;
+use crate::analyzer::rows::{Band, RowFinder};
 use crate::config::AppConfig;
 use crate::event::Event;
 use crate::guarded::{GuardedController, ShiftJudge};
@@ -43,6 +43,14 @@ impl PickupSignals {
     }
 }
 
+/// The bands of a scan, and what it takes to place them on the sample.
+struct Found {
+    bands: Vec<Band>,
+    frame: ScanFrame,
+    /// Columns and lines.
+    pixels: (usize, usize),
+}
+
 /// The pickup routine, see [`crate::pickup`].
 pub struct Pickup<'a> {
     config: PickupConfig,
@@ -54,6 +62,8 @@ pub struct Pickup<'a> {
     approach_timeout: Duration,
     /// Where the latest overview says to dip.
     sites: Vec<Site>,
+    /// Every dip in this area.
+    dips: Vec<Position>,
     judge: ShiftJudge,
     end: Option<PickupEnd>,
 }
@@ -74,6 +84,7 @@ impl<'a> Pickup<'a> {
             safe_tip_threshold_a: app.tip_prep.safe_tip_threshold,
             approach_timeout: Duration::from_millis(app.tip_prep.timing.approach_timeout_ms),
             sites: Vec::new(),
+            dips: Vec::new(),
             judge: ShiftJudge::default(),
             end: None,
             config,
@@ -176,6 +187,7 @@ impl<'a> Pickup<'a> {
             State::Overview { area } => {
                 if area > 0 {
                     self.move_to_new_area(rt)?;
+                    self.dips.clear();
                 }
                 // Not a whole scan with a tip that landed in contact.
                 let landed = self.read_shift(rt)?;
@@ -186,12 +198,13 @@ impl<'a> Pickup<'a> {
                 if self.contact(rt, hz, false) {
                     return Ok(Seen::Contact);
                 }
-                let z = rt.scan()?.grab(self.signals.z, true)?;
-                let frame = rt.scan()?.frame()?;
-                let (width, lines) = (z.first().map_or(0, Vec::len), z.len());
-                let m_per_px = f64::from(frame.width_m) / width.max(1) as f64;
-                let bands = self.finder.find(&z, m_per_px)?;
-                self.sites = sites(&bands, &frame, (width, lines), self.config.max_spots);
+                let found = self.find_bands(rt)?;
+                self.sites = sites(
+                    &found.bands,
+                    &found.frame,
+                    found.pixels,
+                    self.config.max_spots,
+                );
                 Ok(Seen::Sites(self.sites.len()))
             }
             State::Dip { site, dip, .. } => {
@@ -200,13 +213,48 @@ impl<'a> Pickup<'a> {
             }
             State::Check => {
                 let hz = self.scan(rt)?;
-                Ok(if self.contact(rt, hz, false) {
-                    Seen::Contact
-                } else {
-                    Seen::Mean { hz }
-                })
+                if self.contact(rt, hz, false) {
+                    return Ok(Seen::Contact);
+                }
+                self.place_close_up(rt)?;
+                Ok(Seen::Mean { hz })
             }
         }
+    }
+
+    /// The bands in the latest scan.
+    fn find_bands(&self, rt: &mut Rt) -> Result<Found, SpmError> {
+        let z = rt.scan()?.grab(self.signals.z, true)?;
+        let frame = rt.scan()?.frame()?;
+        let pixels = (z.first().map_or(0, Vec::len), z.len());
+        let m_per_px = f64::from(frame.width_m) / pixels.0.max(1) as f64;
+        Ok(Found {
+            bands: self.finder.find(&z, m_per_px)?,
+            frame,
+            pixels,
+        })
+    }
+
+    /// Say where the close-up belongs, going by the check scan: it has the
+    /// least drift since.
+    fn place_close_up(&self, rt: &mut Rt) -> Result<(), SpmError> {
+        let found = self.find_bands(rt)?;
+        let want = CloseUp {
+            height_m: self.config.close_up_height_m,
+            margin_m: self.config.close_up_margin_m,
+            clearance_m: 1e-9,
+        };
+        match close_up_frame(&found.bands, &found.frame, found.pixels, &self.dips, want) {
+            Some(frame) => rt.emit(Event::typed(&CloseUpEvent {
+                x_m: frame.center.x,
+                y_m: frame.center.y,
+                width_m: frame.width_m.into(),
+                height_m: frame.height_m.into(),
+                angle_deg: frame.angle_deg.into(),
+            })),
+            None => log::warn!("No stretch of a band is free for a close-up"),
+        }
+        Ok(())
     }
 
     fn move_to_new_area(&self, rt: &mut Rt) -> Result<(), SpmError> {
@@ -222,13 +270,14 @@ impl<'a> Pickup<'a> {
         })
     }
 
-    fn dip(&self, rt: &mut Rt, at: Position, dip: usize) -> Result<Seen, SpmError> {
+    fn dip(&mut self, rt: &mut Rt, at: Position, dip: usize) -> Result<Seen, SpmError> {
         rt.tip()?.move_to(at)?;
         let before = self.read_shift(rt)?;
         if self.contact(rt, before.value, before.frozen) {
             return Ok(Seen::Contact);
         }
 
+        self.dips.push(at);
         let depth_m = self.config.depth_m(dip);
         let started = Instant::now();
         rt.tip()?.dip(&DipSpec {
@@ -326,6 +375,7 @@ impl Routine for Pickup<'_> {
 
     fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError> {
         self.end = None;
+        self.dips.clear();
         self.prepare(rt)?;
         // The operator's, put back afterwards: tip prep scans with them too.
         let frame = rt.scan()?.frame()?;

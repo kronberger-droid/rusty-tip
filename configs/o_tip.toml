@@ -57,6 +57,11 @@ step_along_m = 1e-9
 # A guess, until there are real ones.
 min_change_hz = 0.2
 
+# Where the close-up of the tip belongs, which is logged but not taken yet: this
+# long along the rows, and as wide as the band and this much to either side.
+close_up_height_m = 6e-9
+close_up_margin_m = 2e-9
+
 # Mean frequency shift of the scan after the dip, for a tip that passes (in Hz)
 freq_shift_bounds = [-5.0, -0.3]
 

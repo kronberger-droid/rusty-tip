@@ -52,6 +52,25 @@ impl LogEvent for ScanEvent {
     const KIND: &'static str = "pickup/scan";
 }
 
+/// Where the close-up of the tip belongs: on a band of the check scan, clear
+/// of the dips. The close-up itself is not taken yet. Missing when there is
+/// no room for it.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct CloseUpEvent {
+    /// Center of the frame, in metres.
+    pub x_m: f64,
+    pub y_m: f64,
+    /// Across the rows and along them, in metres.
+    pub width_m: f64,
+    pub height_m: f64,
+    /// Clockwise.
+    pub angle_deg: f64,
+}
+
+impl LogEvent for CloseUpEvent {
+    const KIND: &'static str = "pickup/close_up";
+}
+
 /// How the pickup ended. Missing when a budget, a stop or an error did it.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EndEvent {
@@ -70,6 +89,7 @@ pub fn log_schema() -> ToolSchema {
         .with::<StateEvent>()
         .with::<DipEvent>()
         .with::<ScanEvent>()
+        .with::<CloseUpEvent>()
         .with::<EndEvent>()
         .including(crate::routine::log_schema())
 }
