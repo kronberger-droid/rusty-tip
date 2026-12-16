@@ -8,6 +8,7 @@ pub mod spm_error;
 pub mod action;
 pub mod controllers;
 pub mod drift;
+pub mod guarded;
 pub mod line_classifier;
 pub mod line_reader;
 pub mod loop_model;

@@ -8,12 +8,14 @@ use std::time::Duration;
 use rusty_tip::config::AppConfig;
 use rusty_tip::event::{Event, EventAccumulator};
 use rusty_tip::experiment_log::{ToolSchema, reader::Log};
+use rusty_tip::machine_state::Engagement;
 use rusty_tip::mock_controller::{FaultKind, MockController, MockObservations, models};
 use rusty_tip::routine::{ExitPolicy, Outcome, Routine, Rt, run_routine};
 use rusty_tip::session::{
     Backend, ConnState, Job, JobCx, PresetFiles, Session, SessionCmd, SessionUpdate, spawn_with,
 };
 use rusty_tip::signal_registry::{SignalIndex, SignalRegistry};
+use rusty_tip::spm_controller::SpmController;
 use rusty_tip::spm_error::SpmError;
 use rusty_tip::tip_prep::{TipPrep, TipPrepSignals};
 use rusty_tip::{ShutdownFlag, SignalRegistry as _Registry};
@@ -782,4 +784,47 @@ fn a_panicking_call_is_reported_and_the_thread_survives() {
         "{errors:?}"
     );
     handle.join();
+}
+
+/// Notes what is remembered about the tip when the job starts, then lands it.
+#[derive(Default)]
+struct Lands {
+    found: Vec<Option<Engagement>>,
+}
+
+impl Job for Lands {
+    fn name(&self) -> &str {
+        "lands"
+    }
+    fn log_schema(&self) -> ToolSchema {
+        ToolSchema::new("lands")
+    }
+    fn header_config(&self) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+    fn run(&mut self, cx: JobCx<'_>) -> Result<Outcome, SpmError> {
+        self.found.push(cx.controller.state().engagement);
+        cx.controller.auto_approach(true, Duration::from_secs(1))?;
+        assert_eq!(cx.controller.state().engagement, Some(Engagement::Engaged));
+        Ok(Outcome::Completed)
+    }
+}
+
+/// The operator has the instrument between two jobs, so the second cannot
+/// go by where the first left the tip.
+#[test]
+fn a_job_starts_without_what_the_last_one_remembered() {
+    let (mut mock, _) = mock();
+    let reg = registry(&mut mock);
+    let mut session = Session::new(None);
+    session
+        .connect_with(Box::new(mock), reg, PresetFiles::default())
+        .unwrap();
+    let mut job = Lands::default();
+    for _ in 0..2 {
+        session
+            .run(&mut job, &ShutdownFlag::new(), Vec::new())
+            .unwrap();
+    }
+    assert_eq!(job.found, [None, None]);
 }

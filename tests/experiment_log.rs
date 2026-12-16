@@ -18,6 +18,7 @@ use rusty_tip::SignalIndex;
 use rusty_tip::config::AppConfig;
 use rusty_tip::event::{Event, EventBus, EventEmitter, FileLogger, Observer};
 use rusty_tip::experiment_log::{ControllerFacts, RunHeader, ToolSchema};
+use rusty_tip::guarded::GuardedController;
 use rusty_tip::mock_controller::{MockController, models};
 use rusty_tip::routine::{Routine, Rt, run_routine};
 use rusty_tip::shutdown::ShutdownFlag;
@@ -121,8 +122,9 @@ fn composite_actions_log_their_steps_one_level_deeper_with_params() {
         }
     }
 
-    let mut mock = MockController::builder().build();
+    let mock = MockController::builder().build();
     let (bus, events) = recording_bus();
+    let mut mock = GuardedController::new(Box::new(mock));
     run_routine(&mut mock, &bus, &ShutdownFlag::new(), &mut OneApproach).unwrap();
 
     let events = events.lock().unwrap();

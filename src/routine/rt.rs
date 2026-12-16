@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use crate::action::{Action, ActionContext, ActionOutput, run_action};
 use crate::event::{Event, EventBus, EventEmitter};
+use crate::guarded::GuardedController;
 use crate::shutdown::ShutdownFlag;
 use crate::spm_controller::{Capability, SpmController};
 use crate::spm_error::SpmError;
@@ -29,14 +30,14 @@ pub(crate) fn require(controller: &dyn SpmController, cap: Capability) -> Result
 /// design: fetch one per statement (`rt.bias()?.set(v)?`) rather than
 /// binding it across other `rt` calls, so borrows never overlap.
 pub struct Rt<'a> {
-    controller: &'a mut dyn SpmController,
+    controller: &'a mut GuardedController,
     events: &'a EventBus,
     shutdown: &'a ShutdownFlag,
 }
 
 impl<'a> Rt<'a> {
     pub fn new(
-        controller: &'a mut dyn SpmController,
+        controller: &'a mut GuardedController,
         events: &'a EventBus,
         shutdown: &'a ShutdownFlag,
     ) -> Self {

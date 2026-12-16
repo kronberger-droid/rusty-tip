@@ -17,6 +17,7 @@ use std::time::Duration;
 use rusty_tip::SignalIndex;
 use rusty_tip::action::drift::{CompensateDrift, DriftCompensation};
 use rusty_tip::event::EventBus;
+use rusty_tip::guarded::GuardedController;
 use rusty_tip::mock_controller::{DriftScenario, MockController, ZNoise};
 use rusty_tip::routine::Rt;
 use rusty_tip::shutdown::ShutdownFlag;
@@ -73,7 +74,7 @@ fn run(
     action: &CompensateDrift,
     prepare: impl FnOnce(&mut DriftComp),
 ) -> Outcome {
-    let mut mock = MockController::builder()
+    let mock = MockController::builder()
         .noise_seed(seed)
         .z_drift_scenario(Z, scenario.clone())
         .build();
@@ -81,6 +82,7 @@ fn run(
     prepare(&mut obs.lock().drift_comp);
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut mock = GuardedController::new(Box::new(mock));
     let result = Rt::new(&mut mock, &events, &shutdown)
         .drift()
         .expect("the mock supports drift compensation")
@@ -124,11 +126,12 @@ fn the_clock_runs_on_samples_and_controller_writes() {
 #[test]
 fn creep_dies_out_with_its_time_constant() {
     let scenario = DriftScenario::constant(2.0 * PM, -1.0).creep(20.0 * PM, 60.0);
-    let mut mock = MockController::builder()
+    let mock = MockController::builder()
         .z_drift_scenario(Z, scenario.clone())
         .build();
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut mock = GuardedController::new(Box::new(mock));
     let mut rt = Rt::new(&mut mock, &events, &shutdown);
 
     // A 2 s burst at t = 0 and one at t = 300 s, each fitted over its own
@@ -157,11 +160,12 @@ fn creep_dies_out_with_its_time_constant() {
 #[test]
 fn the_response_acts_with_its_size_and_after_its_latency() {
     let scenario = DriftScenario::constant(5.0 * PM, -0.8).latency(1.0);
-    let mut mock = MockController::builder()
+    let mock = MockController::builder()
         .z_drift_scenario(Z, scenario)
         .build();
     let events = EventBus::new();
     let shutdown = ShutdownFlag::new();
+    let mut mock = GuardedController::new(Box::new(mock));
     let mut rt = Rt::new(&mut mock, &events, &shutdown);
 
     let comp = DriftComp {

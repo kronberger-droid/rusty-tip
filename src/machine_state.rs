@@ -64,6 +64,8 @@ pub enum Feedback {
 #[serde(rename_all = "snake_case")]
 pub enum Engagement {
     Engaged,
+    /// Backed off by a relative Z home, still within reach of the loop.
+    Homed,
     Withdrawn,
 }
 
@@ -135,7 +137,7 @@ impl MachineState {
     pub fn refresh(
         &mut self,
         controller: &mut dyn SpmController,
-        freq_shift: SignalIndex,
+        freq_shift: Option<SignalIndex>,
     ) -> Result<(), SpmError> {
         (self.feedback, self.bias_v, self.scan_running) = (None, None, None);
         (self.pll, self.z_m) = (None, None);
@@ -143,7 +145,10 @@ impl MachineState {
         let feedback = known(read_feedback(controller))?.flatten();
         let bias_v = known(controller.get_bias())?;
         let scan_running = known(controller.scan_status())?;
-        let pll = known(read_pll(controller, freq_shift))?;
+        let pll = match freq_shift {
+            Some(signal) => known(read_pll(controller, signal))?,
+            None => None,
+        };
         let z_m = known(controller.z_position())?;
 
         (self.feedback, self.bias_v, self.scan_running) = (feedback, bias_v, scan_running);
@@ -383,7 +388,7 @@ mod tests {
             contact_suspected: Some(false),
             ..Default::default()
         };
-        state.refresh(&mut controller, FREQ_SHIFT).unwrap();
+        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
 
         let Some(Feedback::On { input, .. }) = state.feedback else {
             panic!("the mock's loop is on: {state:?}")
@@ -409,14 +414,14 @@ mod tests {
     fn the_feedback_height_stays_while_the_loop_is_off() {
         let mut controller = mock().build();
         let mut state = MachineState::default();
-        state.refresh(&mut controller, FREQ_SHIFT).unwrap();
+        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
         let held = state.last_feedback_z_m.unwrap();
 
         controller
             .set_controller_enabled(ControllerId::Z, false)
             .unwrap();
         controller.set_z_position(held + 4e-10).unwrap();
-        state.refresh(&mut controller, FREQ_SHIFT).unwrap();
+        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
 
         assert_eq!(state.feedback, Some(Feedback::Off));
         assert_eq!(state.last_feedback_z_m, Some(held));
@@ -434,14 +439,16 @@ mod tests {
             .fail_on_call("get_bias", 3, FaultKind::Io)
             .build();
         let mut state = MachineState::default();
-        state.refresh(&mut controller, FREQ_SHIFT).unwrap();
+        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
         assert!(state.bias_v.is_some());
 
-        state.refresh(&mut controller, FREQ_SHIFT).unwrap();
+        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
         assert_eq!(state.bias_v, None);
         assert!(state.pll.is_some(), "the other reads still count");
 
-        state.refresh(&mut controller, FREQ_SHIFT).unwrap_err();
+        state
+            .refresh(&mut controller, Some(FREQ_SHIFT))
+            .unwrap_err();
         assert_eq!(state.pll, None, "nothing stale is left behind");
     }
 

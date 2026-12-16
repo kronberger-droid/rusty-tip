@@ -7,6 +7,7 @@ use crate::config::{AppConfig, TipPrepConfig};
 use crate::controller_types::BiasSweepPolarity;
 use crate::controllers::{ApplyPreset, ControllerId, PresetStore, TomlPresetStore};
 use crate::event::{Event, EventBus};
+use crate::guarded::GuardedController;
 use crate::machine_state::{PLL_LOOPS, railed};
 use crate::routine::{
     Cycles, ExitPolicy, LandingGate, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
@@ -78,7 +79,7 @@ impl TipPrepSignals {
 /// A shutdown request (Ctrl+C, GUI stop) is an expected way for a run to
 /// end, so it surfaces as `Ok(Outcome::StoppedByUser)`, never as an error.
 pub fn run_tip_prep(
-    mut controller: Box<dyn SpmController>,
+    controller: Box<dyn SpmController>,
     params: TipPrepParams<'_>,
 ) -> Result<Outcome, SpmError> {
     let TipPrepParams {
@@ -89,7 +90,12 @@ pub fn run_tip_prep(
         current,
     } = params;
     let mut routine = TipPrep::new(config, freq_shift, current);
-    run_routine(&mut *controller, events, shutdown, &mut routine)
+    run_routine(
+        &mut GuardedController::new(controller),
+        events,
+        shutdown,
+        &mut routine,
+    )
 }
 
 // ============================================================================

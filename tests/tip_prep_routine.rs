@@ -20,6 +20,7 @@ use rusty_tip::controllers::{
 };
 use rusty_tip::event::{Event, EventAccumulator, EventBus, Observer};
 use rusty_tip::experiment_log::LogEvent;
+use rusty_tip::guarded::GuardedController;
 use rusty_tip::mock_controller::{FaultKind, MockController, models};
 use rusty_tip::routine::run_routine;
 use rusty_tip::shutdown::ShutdownFlag;
@@ -280,7 +281,7 @@ fn a_config_sent_mid_run_lands_at_the_next_cycle() {
     sent.tip_prep.max_cycles = Some(1);
     sent.tip_prep.initial_z_setpoint_a = cfg.tip_prep.initial_z_setpoint_a * 2.0;
 
-    let mut mock = MockController::builder()
+    let mock = MockController::builder()
         .freq_shift_index(FREQ_SHIFT_INDEX)
         .freq_shift(models::always(-40.0))
         .build();
@@ -296,6 +297,7 @@ fn a_config_sent_mid_run_lands_at_the_next_cycle() {
 
     let mut routine =
         TipPrep::new(&cfg, FREQ_SHIFT_INDEX, CURRENT_INDEX).with_reload(reload.clone());
+    let mut mock = GuardedController::new(Box::new(mock));
     let outcome = run_routine(&mut mock, &events, &ShutdownFlag::new(), &mut routine)
         .expect("routine should not error");
 
