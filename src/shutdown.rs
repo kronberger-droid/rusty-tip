@@ -80,13 +80,9 @@ impl ShutdownFlag {
         let new = Instant::now()
             .checked_add(length)
             .map(|ends| Limit { ends, length });
-        let limit = match (self.limit, new) {
-            (Some(old), Some(new)) => Some(if old.ends <= new.ends { old } else { new }),
-            (old, new) => old.or(new),
-        };
         Self {
             inner: self.inner.clone(),
-            limit,
+            limit: self.limit.into_iter().chain(new).min_by_key(|l| l.ends),
         }
     }
 

@@ -25,11 +25,13 @@ use crate::action::multi_pass::{ActivateMultiPass, ApplyMultiPass, LoadMultiPass
 use crate::action::scan::{ScanActionParam, ScanControl, ScanDirectionParam};
 use crate::action::signals::{ReadSignal, ReadStableSignal, StableRead};
 pub use crate::action::z_controller::LandingGate;
-use crate::action::z_controller::{AutoApproach, CalibratedApproach, SetZSetpoint, Withdraw};
+use crate::action::z_controller::{
+    AutoApproach, CalibratedApproach, SetZSetpoint, Withdraw, ZHome as GoHome,
+};
 use crate::signal_registry::SignalIndex;
 use crate::spm_error::SpmError;
 
-use super::Rt;
+use super::{Rt, ZHome};
 
 type Result<T> = std::result::Result<T, SpmError>;
 
@@ -89,6 +91,22 @@ impl ZCtrl<'_, '_> {
     /// Withdraw the tip from the surface.
     pub fn withdraw(&mut self) -> Result<()> {
         self.rt.exec(&Withdraw::default())?;
+        Ok(())
+    }
+
+    /// Set where [`go_home`](Self::go_home) takes the tip. Every calibrated
+    /// approach goes there too, so put [`ZHome::APPROACH`] back after use.
+    pub fn set_home(&mut self, home: ZHome) -> Result<()> {
+        self.rt.logged(
+            "set_z_home",
+            serde_json::json!({ "mode": format!("{:?}", home.mode), "position_m": home.position_m }),
+            |c| c.set_z_home(home.mode, home.position_m),
+        )
+    }
+
+    /// Move the tip to the Z home position, which opens the loop.
+    pub fn go_home(&mut self) -> Result<()> {
+        self.rt.exec(&GoHome)?;
         Ok(())
     }
 

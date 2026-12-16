@@ -283,10 +283,7 @@ impl Cycles {
             return None;
         }
         if let Err(stop) = self.shutdown.check() {
-            self.ending = Some(match stop {
-                SpmError::RunLimit(limit) => Outcome::TimedOut(limit),
-                _ => Outcome::StoppedByUser,
-            });
+            self.ending = Outcome::of_stop(&stop);
             return None;
         }
         if let Some(max) = self.max_duration

@@ -3,16 +3,15 @@
 //! The tip models here tell on and off the surface apart by the Z loop, which
 //! the mock opens on a withdraw and on going home and closes on landing.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use rusty_tip::SignalIndex;
 use rusty_tip::config::AppConfig;
 use rusty_tip::controller_types::BiasSweepPolarity;
 use rusty_tip::controllers::ControllerId;
-use rusty_tip::event::{Event, EventBus, Observer};
-use rusty_tip::experiment_log::LogEvent;
+use rusty_tip::event::{EventAccumulator, EventBus};
 use rusty_tip::mock_controller::{
-    FaultKind, FreqShiftModel, MockController, MockControllerBuilder, MockObservations,
+    FaultKind, FreqShiftModel, MockController, MockControllerBuilder, MockObservations, models,
 };
 use rusty_tip::routine::{Outcome, run_routine};
 use rusty_tip::shutdown::ShutdownFlag;
@@ -29,10 +28,11 @@ const BLUNT: f64 = -10.0;
 
 fn config() -> AppConfig {
     let mut cfg = AppConfig::default();
-    cfg.tip_prep.max_cycles = Some(2);
+    cfg.tip_prep.max_cycles = Some(1);
     cfg.tip_prep.max_duration_secs = None;
     cfg.tip_prep.stability.check_stability = false;
     cfg.tip_prep.signal_stability.read_retry_count = 0;
+    cfg.tip_prep.contact_guard.max_contacts = 1;
     cfg.tip_prep.contact_guard.relock_wait_ms = 0;
     let t = &mut cfg.tip_prep.timing;
     t.pulse_width_ms = 0;
@@ -57,20 +57,6 @@ fn always_in_contact(obs: &MockObservations) -> f64 {
     if obs.z_controller_on { -100.0 } else { BLUNT }
 }
 
-#[derive(Clone, Default)]
-struct Contacts(Arc<Mutex<Vec<ContactEvent>>>);
-
-impl Observer for Contacts {
-    fn on_event(&self, event: &Event) {
-        if let Event::Custom { kind, data, .. } = event
-            && kind == ContactEvent::KIND
-        {
-            let contact = serde_json::from_value(data.clone()).unwrap();
-            self.0.lock().unwrap().push(contact);
-        }
-    }
-}
-
 struct Run {
     result: Result<Outcome, SpmError>,
     obs: MockObservations,
@@ -80,17 +66,16 @@ struct Run {
 
 fn run(mock: MockControllerBuilder, cfg: &AppConfig) -> Run {
     let mut controller = mock.build();
-    let contacts = Contacts::default();
+    let log = Arc::new(EventAccumulator::new(usize::MAX));
     let mut events = EventBus::new();
-    events.add_observer(Box::new(contacts.clone()));
+    events.add_observer(Box::new(log.clone()));
     let mut routine = TipPrep::new(cfg, FREQ_SHIFT, CURRENT);
     let result = run_routine(&mut controller, &events, &ShutdownFlag::new(), &mut routine);
     let obs = controller.observations().lock().clone();
-    let contacts = contacts.0.lock().unwrap().clone();
     Run {
         result,
         obs,
-        contacts,
+        contacts: log.custom::<ContactEvent>(),
         controller,
     }
 }
@@ -115,7 +100,10 @@ impl Run {
 
 #[test]
 fn three_contacts_in_a_row_back_off_pulse_and_spend_a_cycle() {
-    let run = run(mock(always_in_contact), &config());
+    let mut cfg = config();
+    cfg.tip_prep.max_cycles = Some(2);
+    cfg.tip_prep.contact_guard.max_contacts = 3;
+    let run = run(mock(always_in_contact), &cfg);
 
     assert_eq!(run.result.as_ref().unwrap(), &Outcome::CycleLimit(2));
     assert_eq!(run.pulses_off_the_surface(), [true, true]);
@@ -129,12 +117,9 @@ fn three_contacts_in_a_row_back_off_pulse_and_spend_a_cycle() {
 
 #[test]
 fn one_contact_moves_the_tip_on_without_a_pulse() {
-    let mut reads = 0;
-    let model = move |_: &MockObservations| {
-        reads += 1;
-        if reads == 1 { -100.0 } else { -1.0 }
-    };
-    let run = run(mock(model), &config());
+    let mut cfg = config();
+    cfg.tip_prep.contact_guard.max_contacts = 3;
+    let run = run(mock(models::scripted(vec![-100.0, -1.0])), &cfg);
 
     assert_eq!(run.result.as_ref().unwrap(), &Outcome::Completed);
     assert!(run.obs.pulses.is_empty(), "{:?}", run.obs.pulses);
@@ -153,7 +138,7 @@ fn a_jittering_rail_is_contact_too() {
         .sample_noise_hz(0.03);
     let run = run(builder, &config());
 
-    assert_eq!(run.pulses_off_the_surface(), [true, true]);
+    assert_eq!(run.pulses_off_the_surface(), [true]);
     assert!(run.contacts.iter().all(|c| !c.frozen), "{:?}", run.contacts);
 }
 
@@ -164,7 +149,7 @@ fn without_a_limit_a_frozen_reading_is_still_contact() {
     let builder = mock(always_in_contact).fail_every("pll_limit_hz", FaultKind::Protocol);
     let run = run(builder, &config());
 
-    assert_eq!(run.pulses_off_the_surface(), [true, true]);
+    assert_eq!(run.pulses_off_the_surface(), [true]);
     assert_eq!(run.contacts[0].limit_hz, None);
 }
 
@@ -204,8 +189,8 @@ fn a_pll_that_locks_again_by_itself_gets_the_pulse() {
     };
     let run = run(mock(model), &config());
 
-    assert_eq!(run.result.as_ref().unwrap(), &Outcome::CycleLimit(2));
-    assert_eq!(run.pulses_off_the_surface(), [true, true]);
+    assert_eq!(run.result.as_ref().unwrap(), &Outcome::CycleLimit(1));
+    assert_eq!(run.pulses_off_the_surface(), [true]);
 }
 
 #[test]
@@ -221,7 +206,7 @@ fn a_tip_free_only_once_withdrawn_moves_on_without_a_pulse() {
     };
     let run = run(mock(model), &config());
 
-    assert_eq!(run.result.as_ref().unwrap(), &Outcome::CycleLimit(2));
+    assert_eq!(run.result.as_ref().unwrap(), &Outcome::CycleLimit(1));
     assert!(run.obs.pulses.is_empty(), "{:?}", run.obs.pulses);
 }
 
@@ -238,7 +223,7 @@ fn a_pll_out_of_lock_is_restarted_with_the_tip_withdrawn() {
     };
     let run = run(mock(model), &config());
 
-    assert_eq!(run.result.as_ref().unwrap(), &Outcome::CycleLimit(2));
+    assert_eq!(run.result.as_ref().unwrap(), &Outcome::CycleLimit(1));
     assert!(run.obs.pulses.is_empty(), "{:?}", run.obs.pulses);
 }
 

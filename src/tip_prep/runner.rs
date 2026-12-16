@@ -3,19 +3,18 @@ use std::time::Duration;
 
 use crate::action::scan::ScanDirectionParam;
 use crate::action::signals::StableRead;
-use crate::action::z_controller::ZHome as GoZHome;
 use crate::config::{AppConfig, TipPrepConfig};
-use crate::controller_types::{BiasSweepPolarity, PolaritySign};
+use crate::controller_types::BiasSweepPolarity;
 use crate::controllers::{ApplyPreset, ControllerId, PresetStore, TomlPresetStore};
 use crate::event::{Event, EventBus};
-use crate::machine_state::railed;
+use crate::machine_state::{PLL_LOOPS, railed};
 use crate::routine::{
     Cycles, ExitPolicy, LandingGate, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
     StableReadSpec, ZHome, run_routine,
 };
 use crate::shutdown::ShutdownFlag;
 use crate::signal_registry::{SignalIndex, SignalRegistry};
-use crate::spm_controller::{Capability, SpmController, ZHomeMode};
+use crate::spm_controller::{Capability, SpmController};
 use crate::spm_error::SpmError;
 
 use nanonis_rs::scan::ScanPropsBuilder;
@@ -139,22 +138,9 @@ enum Reading {
     Contact(f64),
 }
 
-/// Z home for every calibrated approach: back off 50 nm from wherever the
-/// tip is. Absolute mode would make it "go to Z = +50 nm", surface or not.
-const APPROACH_HOME: ZHome = ZHome {
-    mode: ZHomeMode::Relative,
-    position_m: 50e-9,
-};
-
 /// What the PLL gets to follow the tip off the surface, as the calibrated
 /// approach gives it.
 const HOME_SETTLE_MS: u64 = 500;
-
-/// The PLL's two loops, in the order they are switched on.
-const PLL_LOOPS: [ControllerId; 2] = [
-    ControllerId::PllAmplitude { modulator: 1 },
-    ControllerId::PllPhase { modulator: 1 },
-];
 
 struct SweepPlan {
     starting_bias: f64,
@@ -222,8 +208,9 @@ impl<'a> TipPrep<'a> {
         self.config = Cow::Owned(config);
     }
 
-    fn is_sharp(&self, freq_shift: f64) -> bool {
-        freq_shift >= self.bounds.0 && freq_shift <= self.bounds.1
+    fn is_sharp(&self, reading: Reading) -> bool {
+        let (low, high) = self.bounds;
+        matches!(reading, Reading::Shift(fs) if fs >= low && fs <= high)
     }
 
     /// A reading to decide by, from the first site that gives one.
@@ -274,50 +261,48 @@ impl<'a> TipPrep<'a> {
                 if contacts >= max_contacts {
                     return Ok(Reading::Contact(read.value));
                 }
-                rt.check_shutdown()?;
-                self.reposition(rt)?;
-                continue;
+            } else {
+                contacts = 0;
+                if read.stable {
+                    return Ok(Reading::Shift(read.value));
+                }
+                frozen |= read.frozen;
+                log::warn!(
+                    "Frequency shift {} at site {site}/{sites} after {} batches \
+                     (mean {:.3} Hz, std_dev {:.3} Hz, drift {:.3} Hz/s); not deciding by it",
+                    if read.frozen { "frozen" } else { "unstable" },
+                    read.attempts,
+                    read.value,
+                    read.std_dev,
+                    read.drift_hz_s
+                );
+                if site < sites {
+                    site += 1;
+                } else {
+                    rt.check_shutdown()?;
+                    if frozen {
+                        return Err(SpmError::Workflow(format!(
+                            "the frequency shift read frozen at one of {sites} sites in a row, \
+                             the signature of a PLL at its rail or out of lock, most likely the \
+                             tip in contact; no pulse was fired. Check the PLL and the Z loop \
+                             before running again"
+                        )));
+                    }
+                    if shaken {
+                        return Err(SpmError::Workflow(format!(
+                            "the frequency shift read unstable at {sites} sites, then again at \
+                             {sites} more after the hardest pulse; check the PLL (in lock) and \
+                             the Z loop before running again"
+                        )));
+                    }
+                    let pulse_voltage = self.fire_max_pulse(rt, "unstable readings")?;
+                    rt.emit(Event::typed(&MaxPulseEvent { pulse_voltage }));
+                    shaken = true;
+                    site = 1;
+                }
             }
-            contacts = 0;
-
-            if read.stable {
-                return Ok(Reading::Shift(read.value));
-            }
-            frozen |= read.frozen;
-            log::warn!(
-                "Frequency shift {} at site {site}/{sites} after {} batches \
-                 (mean {:.3} Hz, std_dev {:.3} Hz, drift {:.3} Hz/s); not deciding by it",
-                if read.frozen { "frozen" } else { "unstable" },
-                read.attempts,
-                read.value,
-                read.std_dev,
-                read.drift_hz_s
-            );
+            // On to a fresh site.
             rt.check_shutdown()?;
-            if site < sites {
-                site += 1;
-                self.reposition(rt)?;
-                continue;
-            }
-            if frozen {
-                return Err(SpmError::Workflow(format!(
-                    "the frequency shift read frozen at one of {sites} sites in a row, the \
-                     signature of a PLL at its rail or out of lock, most likely the tip in \
-                     contact; no pulse was fired. Check the PLL and the Z loop before running \
-                     again"
-                )));
-            }
-            if shaken {
-                return Err(SpmError::Workflow(format!(
-                    "the frequency shift read unstable at {sites} sites, then again at {sites} \
-                     more after the hardest pulse; check the PLL (in lock) and the Z loop \
-                     before running again"
-                )));
-            }
-            shaken = true;
-            site = 1;
-            let pulse_voltage = self.fire_max_pulse(rt, "unstable readings")?;
-            rt.emit(Event::typed(&MaxPulseEvent { pulse_voltage }));
             self.reposition(rt)?;
         }
     }
@@ -368,32 +353,26 @@ impl<'a> TipPrep<'a> {
             )));
         }
         log::info!("Backing off {} nm from contact", guard.back_off_nm);
+        let home = ZHome {
+            position_m: guard.back_off_nm * 1e-9,
+            ..ZHome::APPROACH
+        };
         rt.guarded(
             |rt| {
-                set_z_home(rt, guard.back_off_nm * 1e-9)?;
-                rt.exec(&GoZHome)?;
+                rt.z()?.set_home(home)?;
+                rt.z()?.go_home()?;
                 rt.settle(HOME_SETTLE_MS)
             },
-            |rt| set_z_home(rt, APPROACH_HOME.position_m),
+            |rt| rt.z()?.set_home(ZHome::APPROACH),
         )?;
-        let mut free = self.shift_is_back(rt)?;
-        if !free {
-            log::warn!(
-                "No frequency shift {} nm off the surface either; giving the PLL {} ms",
-                guard.back_off_nm,
-                guard.relock_wait_ms
-            );
-            rt.settle(guard.relock_wait_ms)?;
-            free = self.shift_is_back(rt)?;
-        }
-        if free {
+        let wait_ms = guard.relock_wait_ms;
+        if self.shift_is_back(rt, 0)? || self.shift_is_back(rt, wait_ms)? {
             return self.fire_max_pulse(rt, "contact").map(Some);
         }
 
-        log::warn!("Still none; withdrawing");
+        log::warn!("No frequency shift off the surface either; withdrawing");
         rt.z()?.withdraw()?;
-        rt.settle(guard.relock_wait_ms)?;
-        if self.shift_is_back(rt)? {
+        if self.shift_is_back(rt, wait_ms)? {
             return Ok(None);
         }
         if rt
@@ -403,8 +382,7 @@ impl<'a> TipPrep<'a> {
         {
             log::warn!("Still none; switching the PLL's loops off and on");
             restart_pll(rt)?;
-            rt.settle(guard.relock_wait_ms)?;
-            if self.shift_is_back(rt)? {
+            if self.shift_is_back(rt, wait_ms)? {
                 return Ok(None);
             }
         }
@@ -415,12 +393,16 @@ impl<'a> TipPrep<'a> {
         ))
     }
 
-    /// Whether the PLL follows the tip again, read off the surface.
-    fn shift_is_back(&self, rt: &mut Rt) -> Result<bool, SpmError> {
-        rt.signals()?.clear_buffer();
-        let read = rt
-            .signals()?
-            .read_stable(self.freq_shift, &self.read_spec)?;
+    /// Whether the PLL follows the tip again after `wait_ms`, read off the
+    /// surface. One batch: a noisy shift is back too, so there is nothing
+    /// to retry for.
+    fn shift_is_back(&self, rt: &mut Rt, wait_ms: u64) -> Result<bool, SpmError> {
+        rt.settle(wait_ms)?;
+        let one_batch = StableReadSpec {
+            max_retries: 0,
+            ..self.read_spec.clone()
+        };
+        let read = rt.signals()?.read_stable(self.freq_shift, &one_batch)?;
         Ok(!self.in_contact(&read))
     }
 
@@ -569,9 +551,9 @@ impl<'a> TipPrep<'a> {
     // Confirm sharpness
     // ------------------------------------------------------------------
 
-    /// Whether every read held sharp, and the last reading taken, which is
-    /// the one at the site the tip now sits over.
-    fn confirm_sharp(&mut self, rt: &mut Rt) -> Result<(bool, Reading), SpmError> {
+    /// The last reading taken, at the site the tip now sits over. It is sharp
+    /// only if every read was, since the first that is not ends it.
+    fn confirm_sharp(&mut self, rt: &mut Rt) -> Result<Reading, SpmError> {
         const CONFIRMATION_READS: usize = 3;
         let mut last = Reading::Shift(f64::NAN);
 
@@ -581,23 +563,17 @@ impl<'a> TipPrep<'a> {
             rt.check_shutdown()?;
 
             last = self.read_stable(rt)?;
-            let Reading::Shift(fs) = last else {
-                return Ok((false, last));
-            };
-            let in_bounds = self.is_sharp(fs);
+            let in_bounds = self.is_sharp(last);
             log::info!(
-                "Confirmation {}/{}: freq_shift={:.3} Hz, in_bounds={}",
+                "Confirmation {}/{CONFIRMATION_READS}: {last:.3?} Hz, in_bounds={in_bounds}",
                 i + 1,
-                CONFIRMATION_READS,
-                fs,
-                in_bounds
             );
             if !in_bounds {
-                return Ok((false, last));
+                break;
             }
         }
 
-        Ok((true, last))
+        Ok(last)
     }
 
     // ------------------------------------------------------------------
@@ -609,8 +585,8 @@ impl<'a> TipPrep<'a> {
 
         // Step 1: Confirm sharpness with repositioning (3 reads)
         let baseline = match self.confirm_sharp(rt)? {
-            (true, Reading::Shift(baseline)) => baseline,
-            (_, reading) => {
+            sharp @ Reading::Shift(baseline) if self.is_sharp(sharp) => baseline,
+            reading => {
                 log::info!("Tip not confirmed sharp during pre-check");
                 return Ok(StabilityOutcome::NotSharp(reading));
             }
@@ -730,32 +706,8 @@ impl<'a> TipPrep<'a> {
             // reshapes nothing and the next cycle inherits the same unstable
             // apex. 0.2.3 fired engaged; an earlier v2 revision withdrew
             // first and turned this branch into a no-op.
-            //
-            // Fire max pulse and reset to blunt. `fire_max_pulse_voltage` bumps
-            // pulse_count and may flip polarity, so capture the effective sign
-            // from the returned voltage rather than re-reading base_polarity.
-            let signed_max = self.pulse.fire_max_pulse_voltage(&self.config.pulse_method);
-            let effective_polarity = if signed_max >= 0.0 {
-                PolaritySign::Positive
-            } else {
-                PolaritySign::Negative
-            };
-            log::info!(
-                "Executing MAX pulse #{} due to stability failure: {:.3}V ({:?}{})",
-                self.pulse.pulse_count,
-                signed_max,
-                effective_polarity,
-                if effective_polarity != self.pulse.base_polarity {
-                    " - SWITCHED"
-                } else {
-                    ""
-                },
-            );
-            rt.bias()?
-                .pulse(signed_max, self.config.tip_prep.timing.pulse_width_ms)?;
-            rt.emit(Event::typed(&MaxPulseEvent {
-                pulse_voltage: signed_max,
-            }));
+            let pulse_voltage = self.fire_max_pulse(rt, "a failed stability check")?;
+            rt.emit(Event::typed(&MaxPulseEvent { pulse_voltage }));
 
             self.reposition(rt)?;
             Ok(StabilityOutcome::Unstable(self.read_stable(rt)?))
@@ -904,7 +856,7 @@ impl Routine for TipPrep<'_> {
         RunSetup {
             // Spelled out rather than defaulted, since backing off from
             // contact changes it and has to put the same one back.
-            z_home: Some(APPROACH_HOME),
+            z_home: Some(ZHome::APPROACH),
             // Off for the run, restored on exit. A pulse is a current spike
             // by design, and safe-tip would retract on every one.
             safe_tip: Some(SafeTipSetup {
@@ -971,7 +923,7 @@ impl Routine for TipPrep<'_> {
 
         // Check if tip is already sharp after initial approach
         let mut site = self.read_stable(rt)?;
-        let initial_sharp = matches!(site, Reading::Shift(fs) if self.is_sharp(fs));
+        let initial_sharp = self.is_sharp(site);
         log::info!("Initial tip state: {site:?}, sharp={initial_sharp}");
 
         if initial_sharp {
@@ -1023,7 +975,7 @@ impl Routine for TipPrep<'_> {
             // Measure at new position (after reposition)
             site = self.read_stable(rt)?;
             let (Reading::Shift(freq_shift) | Reading::Contact(freq_shift)) = site;
-            let is_sharp = matches!(site, Reading::Shift(fs) if self.is_sharp(fs));
+            let is_sharp = self.is_sharp(site);
 
             // Getting out of contact can take a cycle without a pulse, and
             // that is none to report.
@@ -1060,16 +1012,6 @@ impl Routine for TipPrep<'_> {
 
         Ok(cycles.outcome())
     }
-}
-
-/// Set how far going home backs the tip off from where it is.
-fn set_z_home(rt: &mut Rt, position_m: f64) -> Result<(), SpmError> {
-    let mode = APPROACH_HOME.mode;
-    rt.logged(
-        "set_z_home",
-        serde_json::json!({ "mode": format!("{mode:?}"), "position_m": position_m }),
-        |c| c.set_z_home(mode, position_m),
-    )
 }
 
 /// Switch the PLL's loops off and on, to have it look for the resonance

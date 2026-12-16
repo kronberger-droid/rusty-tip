@@ -435,40 +435,21 @@ impl Default for SignalStabilityConfig {
     }
 }
 
-fn default_contact_guard_enabled() -> bool {
-    true
-}
-
-fn default_max_contacts() -> usize {
-    3
-}
-
-fn default_back_off_nm() -> f64 {
-    10.0
-}
-
-fn default_relock_wait_ms() -> u64 {
-    3000
-}
-
 /// What tip prep does about contact: a frequency shift at the PLL's limit,
 /// or a frozen one. No pulse is fired while the tip is in contact.
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
+#[serde(default)]
 pub struct ContactGuardConfig {
     /// Move on from contact, and back off before pulsing. Off, only a frozen
     /// reading is noticed, and it ends the run.
-    #[serde(default = "default_contact_guard_enabled")]
     pub enabled: bool,
     /// Sites in a row in contact before the tip backs off and pulses.
-    #[serde(default = "default_max_contacts")]
     pub max_contacts: usize,
     /// How far (nm) the tip backs off the surface for that pulse.
-    #[serde(default = "default_back_off_nm")]
     #[schemars(extend("x-unit" = "nm"))]
     pub back_off_nm: f64,
     /// Time (ms) the PLL gets to lock again when the shift is no better off
     /// the surface.
-    #[serde(default = "default_relock_wait_ms")]
     #[schemars(extend("x-unit" = "ms"))]
     pub relock_wait_ms: u64,
 }
@@ -476,10 +457,10 @@ pub struct ContactGuardConfig {
 impl Default for ContactGuardConfig {
     fn default() -> Self {
         Self {
-            enabled: default_contact_guard_enabled(),
-            max_contacts: default_max_contacts(),
-            back_off_nm: default_back_off_nm(),
-            relock_wait_ms: default_relock_wait_ms(),
+            enabled: true,
+            max_contacts: 3,
+            back_off_nm: 10.0,
+            relock_wait_ms: 3000,
         }
     }
 }
