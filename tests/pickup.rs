@@ -6,12 +6,11 @@ use std::sync::Arc;
 
 use nanonis_rs::Position;
 
-use common::{CURRENT, FREQ_SHIFT, Z, inert, plain};
+use common::{CURRENT, FREQ_SHIFT, Fixed, Z, guarded, inert, middle, plain, recorded};
 use rusty_tip::analyzer::cuox_rows::CuoxRowDetector;
-use rusty_tip::analyzer::rows::{Band, RowFinder};
+use rusty_tip::analyzer::rows::RowFinder;
 use rusty_tip::config::AppConfig;
-use rusty_tip::event::{EventAccumulator, EventBus};
-use rusty_tip::guarded::GuardedController;
+use rusty_tip::event::EventAccumulator;
 use rusty_tip::limits::Limits;
 use rusty_tip::machine_state::{Requirement, TipCondition, TowardSurface};
 use rusty_tip::mock_controller::{
@@ -23,24 +22,6 @@ use rusty_tip::pickup::{
 use rusty_tip::routine::{Outcome, run_routine};
 use rusty_tip::shutdown::ShutdownFlag;
 use rusty_tip::spm_error::SpmError;
-
-/// Always the same bands, so a test does not hang on how good the finder is.
-#[derive(Clone)]
-struct Fixed(Vec<Band>);
-
-impl RowFinder for Fixed {
-    fn find(&self, _: &[Vec<f32>], _: f64) -> Result<Vec<Band>, SpmError> {
-        Ok(self.0.clone())
-    }
-}
-
-/// The band of the mock's surface that runs through the middle.
-fn middle() -> Box<Fixed> {
-    Box::new(Fixed(vec![Band {
-        from: (32.0, 0.0),
-        to: (32.0, 64.0),
-    }]))
-}
 
 fn config() -> PickupConfig {
     PickupConfig {
@@ -75,7 +56,7 @@ impl Setup {
         Self {
             scenario: plain().dips(dips),
             config: config(),
-            finder: middle(),
+            finder: middle(64),
             toward: TowardSurface::Decreasing,
             max_dip_m: Some(800e-12),
             sharp: true,
@@ -91,27 +72,17 @@ impl Setup {
             .z_toward_surface(self.toward)
             .build();
         let obs = mock.observations();
-        let mut controller = GuardedController::new(Box::new(mock));
-        controller
-            .configure(&app.safety, Some(FREQ_SHIFT), Some(CURRENT))
-            .unwrap();
-        let limits = Limits {
-            max_dip_m: self.max_dip_m,
-            ..Limits::default()
-        };
-        controller.set_limits(limits, self.toward);
+        let mut controller = guarded(mock, &app.safety, self.max_dip_m);
         if self.sharp {
             controller.set_tip(TipCondition::Sharp);
         }
-        let log = Arc::new(EventAccumulator::new(usize::MAX));
-        let mut events = EventBus::new();
-        events.add_observer(Box::new(log.clone()));
+        let (log, events) = recorded();
         let signals = PickupSignals {
             z: Z,
             freq_shift: FREQ_SHIFT,
             current: CURRENT,
         };
-        let mut pickup = Pickup::new(&app, self.config, signals, self.finder).unwrap();
+        let mut pickup = Pickup::new(&app, self.config, signals, &*self.finder).unwrap();
         let result = run_routine(&mut controller, &events, &ShutdownFlag::new(), &mut pickup);
         let obs = obs.lock().clone();
         Run {
@@ -267,4 +238,39 @@ fn a_found_band_is_where_the_tip_dips() {
     assert!(first.in_band, "{first:?}");
     let Position { x, y } = first.position;
     assert!(x.abs() > 1e-9 && y.abs() > 1e-9, "{first:?}");
+}
+
+/// For a job that has hours of tip prep to do first.
+#[test]
+fn every_limit_it_would_run_into_is_known_beforehand() {
+    let app = AppConfig::default();
+    let signals = PickupSignals {
+        z: Z,
+        freq_shift: FREQ_SHIFT,
+        current: CURRENT,
+    };
+    let finder = middle(64);
+    let pickup = Pickup::new(&app, config(), signals, &*finder).unwrap();
+    let mut controller = guarded(MockController::builder().build(), &app.safety, None);
+    let enough = Limits {
+        max_dip_m: Some(800e-12),
+        ..Limits::default()
+    };
+    let mut allowed = |limits: Limits| {
+        controller.set_limits(limits, TowardSurface::Decreasing);
+        pickup.check_limits(&controller).is_ok()
+    };
+    assert!(allowed(enough.clone()));
+    let too_tight: [fn(&mut Limits); 5] = [
+        |l| l.max_dip_m = Some(700e-12),
+        |l| l.max_bias_v = Some(0.1),
+        |l| l.max_pulse_v = Some(0.1),
+        |l| l.z_setpoint = Some([1e-12, 50e-12]),
+        |l| l.max_coarse_steps = Some(2),
+    ];
+    for tighten in too_tight {
+        let mut limits = enough.clone();
+        tighten(&mut limits);
+        assert!(!allowed(limits.clone()), "{limits:?}");
+    }
 }

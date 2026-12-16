@@ -298,9 +298,7 @@ pub fn run_routine(
         events,
         shutdown,
         routine,
-        &|outcome, detail, duration| {
-            events.emit(Event::run_finished(outcome, detail, duration));
-        },
+        |_, outcome, detail, duration| Event::run_finished(outcome, detail, duration),
     )
 }
 
@@ -312,35 +310,39 @@ pub fn run_part(
     shutdown: &ShutdownFlag,
     routine: &mut dyn Routine,
 ) -> Result<Outcome, SpmError> {
-    let name = routine.name().to_string();
     run_with(
         controller,
         events,
         shutdown,
         routine,
-        &|outcome, detail, duration| {
-            events.emit(Event::typed(&FinishedEvent {
-                routine: name.clone(),
-                outcome: outcome.to_string(),
+        |routine, outcome, detail, duration| {
+            Event::typed(&FinishedEvent {
+                routine: routine.into(),
+                outcome: outcome.into(),
                 detail,
                 duration_s: duration.as_secs_f64(),
-            }));
+            })
         },
     )
 }
 
-/// `finished` writes the line about the ending: outcome, detail, duration.
+/// `finished` makes the event about the ending out of the routine's name, the
+/// outcome, its detail and the duration.
 fn run_with(
     controller: &mut GuardedController,
     events: &EventBus,
     shutdown: &ShutdownFlag,
     routine: &mut dyn Routine,
-    finished: &dyn Fn(&str, Option<String>, Duration),
+    finished: fn(&str, &str, Option<String>, Duration) -> Event,
 ) -> Result<Outcome, SpmError> {
     let started = Instant::now();
+    let name = routine.name().to_string();
+    let finish = |outcome: &str, detail| {
+        events.emit(finished(&name, outcome, detail, started.elapsed()));
+    };
     controller.prepare()?;
     let never_started = |e: SpmError| {
-        finished("error", Some(e.to_string()), started.elapsed());
+        finish("error", Some(e.to_string()));
         Err(e)
     };
 
@@ -441,7 +443,7 @@ fn run_with(
         Ok(Err(e)) => ("error", Some(e.to_string())),
         Err(payload) => ("panicked", Some(panic_message(&**payload))),
     };
-    finished(outcome, detail, started.elapsed());
+    finish(outcome, detail);
     // Hardware is restored; a panic goes back to the caller untouched.
     caught.unwrap_or_else(|payload| panic::resume_unwind(payload))
 }

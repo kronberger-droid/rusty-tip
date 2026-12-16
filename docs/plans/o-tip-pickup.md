@@ -1,7 +1,6 @@
 # Plan: an O-terminated tip by dipping into the CuOx rows
 
 > **Partly built.** The routine up to the scan after the dip is in `src/pickup/`; the fingerprint is not.
-> The job that joins it to tip preparation is in `src/o_tip/`.
 > Pages in `docs/plans/` describe work in progress.
 
 The sample is Cu(110) with CuOx added-row stripes.

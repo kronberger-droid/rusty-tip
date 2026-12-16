@@ -119,11 +119,17 @@ fn the_o_tip_config_and_its_limits_fit_together() {
 }
 
 #[test]
-fn a_misspelt_pickup_field_is_an_error() {
+fn a_misspelt_pickup_field_or_table_is_an_error() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let good = std::fs::read_to_string(root.join("configs/o_tip.toml")).unwrap();
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("misspelt_o_tip.toml");
-    std::fs::write(&path, good.replace("max_depth_m", "max_dept_m")).unwrap();
-    let err = rusty_tip::o_tip::OTipConfig::load(&path).unwrap_err();
-    assert!(err.to_string().contains("max_dept_m"), "{err}");
+    for (right, wrong, named) in [
+        ("max_depth_m", "max_dept_m", "max_dept_m"),
+        ("[pickup]", "[pikcup]", "pickup"),
+        ("[o_tip]", "[otip]", "o_tip"),
+    ] {
+        std::fs::write(&path, good.replace(right, wrong)).unwrap();
+        let err = rusty_tip::o_tip::OTipConfig::load(&path).unwrap_err();
+        assert!(err.to_string().contains(named), "{err}");
+    }
 }

@@ -261,7 +261,7 @@ impl Job for TipPrepJob {
 }
 ```
 
-A job that runs several routines calls `run_part` for each instead, which writes `routine/finished` and leaves `run_finished` to the session.
+A job that runs several routines calls `run_part` for each instead, since `run_finished` is for the whole job.
 What is known about the tip carries over from one to the next, so a routine that requires a sharp tip can follow tip prep.
 `o_tip::OTipJob` (`src/o_tip/mod.rs`) is the example.
 
