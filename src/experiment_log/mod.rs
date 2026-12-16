@@ -86,9 +86,14 @@ impl ToolSchema {
     }
 
     /// Add the kinds of another schema, for events a shared layer emits on
-    /// the tool's behalf (the routine harness, say).
+    /// the tool's behalf (the routine harness, say). A kind both have is
+    /// kept once.
     pub fn including(mut self, other: ToolSchema) -> Self {
-        self.kinds.extend(other.kinds);
+        for new in other.kinds {
+            if self.kinds.iter().all(|known| known.kind != new.kind) {
+                self.kinds.push(new);
+            }
+        }
         self
     }
 }

@@ -67,8 +67,8 @@ mod rt;
 mod subsystems;
 
 pub use events::{
-    CleanupFailedEvent, LayoutLoadedEvent, PanickedEvent, SettingsLoadedEvent, StreamDumpEvent,
-    log_schema,
+    CleanupFailedEvent, FinishedEvent, LayoutLoadedEvent, PanickedEvent, SettingsLoadedEvent,
+    StreamDumpEvent, log_schema,
 };
 pub(crate) use rt::require;
 pub use rt::{Cycles, Rt};
@@ -293,14 +293,54 @@ pub fn run_routine(
     shutdown: &ShutdownFlag,
     routine: &mut dyn Routine,
 ) -> Result<Outcome, SpmError> {
+    run_with(
+        controller,
+        events,
+        shutdown,
+        routine,
+        &|outcome, detail, duration| {
+            events.emit(Event::run_finished(outcome, detail, duration));
+        },
+    )
+}
+
+/// [`run_routine`] for one of several routines of a job. The log says how it
+/// ended with a [`FinishedEvent`], since `run_finished` is for the whole job.
+pub fn run_part(
+    controller: &mut GuardedController,
+    events: &EventBus,
+    shutdown: &ShutdownFlag,
+    routine: &mut dyn Routine,
+) -> Result<Outcome, SpmError> {
+    let name = routine.name().to_string();
+    run_with(
+        controller,
+        events,
+        shutdown,
+        routine,
+        &|outcome, detail, duration| {
+            events.emit(Event::typed(&FinishedEvent {
+                routine: name.clone(),
+                outcome: outcome.to_string(),
+                detail,
+                duration_s: duration.as_secs_f64(),
+            }));
+        },
+    )
+}
+
+/// `finished` writes the line about the ending: outcome, detail, duration.
+fn run_with(
+    controller: &mut GuardedController,
+    events: &EventBus,
+    shutdown: &ShutdownFlag,
+    routine: &mut dyn Routine,
+    finished: &dyn Fn(&str, Option<String>, Duration),
+) -> Result<Outcome, SpmError> {
     let started = Instant::now();
     controller.prepare()?;
     let never_started = |e: SpmError| {
-        events.emit(Event::run_finished(
-            "error",
-            Some(e.to_string()),
-            started.elapsed(),
-        ));
+        finished("error", Some(e.to_string()), started.elapsed());
         Err(e)
     };
 
@@ -401,7 +441,7 @@ pub fn run_routine(
         Ok(Err(e)) => ("error", Some(e.to_string())),
         Err(payload) => ("panicked", Some(panic_message(&**payload))),
     };
-    events.emit(Event::run_finished(outcome, detail, started.elapsed()));
+    finished(outcome, detail, started.elapsed());
     // Hardware is restored; a panic goes back to the caller untouched.
     caught.unwrap_or_else(|payload| panic::resume_unwind(payload))
 }

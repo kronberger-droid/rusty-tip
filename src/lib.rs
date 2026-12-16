@@ -14,6 +14,7 @@ pub mod line_classifier;
 pub mod line_reader;
 pub mod loop_model;
 pub mod machine_state;
+pub mod o_tip;
 pub mod operating_point;
 pub mod pickup;
 pub mod routine;

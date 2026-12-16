@@ -15,11 +15,13 @@ use crate::analyzer::rows::RowFinder;
 use crate::config::AppConfig;
 use crate::event::Event;
 use crate::guarded::ShiftJudge;
+use crate::limits::Limits;
 use crate::machine_state::{Command, Requirement, TipCondition};
 use crate::routine::{
     DipSpec, LandingGate, Outcome, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
     StableReadSpec,
 };
+use crate::rules::dip_within;
 use crate::signal_registry::{SignalIndex, SignalRegistry};
 use crate::spm_controller::SpmController;
 use crate::spm_error::SpmError;
@@ -88,6 +90,13 @@ impl Pickup {
         self.end
     }
 
+    /// Whether `limits` let the deepest dip through, for a job to ask before
+    /// it does anything else. The run asks again once it has landed.
+    pub fn check_limits(&self, limits: &Limits) -> Result<(), SpmError> {
+        dip_within(self.config.max_depth_m, limits.max_dip_m)
+            .map_err(|why| SpmError::Workflow(format!("the pickup cannot dip: {why}")))
+    }
+
     /// Land, and check what the run is bound to need later.
     fn prepare(&mut self, rt: &mut Rt) -> Result<(), SpmError> {
         self.judge = ShiftJudge::read(rt.controller())?;
@@ -101,9 +110,12 @@ impl Pickup {
             depth_m: self.config.max_depth_m,
             peak_bias_v: self.config.bias_v,
         })?;
+        Ok(())
+    }
 
+    /// Scan a square of the configured size around where the frame is.
+    fn set_scan(&self, rt: &mut Rt, frame: ScanFrame) -> Result<(), SpmError> {
         let size_m = self.config.scan_size_m as f32;
-        let frame = rt.scan()?.frame()?;
         rt.scan()?.set_frame(ScanFrame {
             width_m: size_m,
             height_m: size_m,
@@ -277,6 +289,26 @@ impl Routine for Pickup {
     fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError> {
         self.end = None;
         self.prepare(rt)?;
+        // Put back afterwards: tip prep checks the tip on a scan as well,
+        // and on the one the operator set up.
+        let frame = rt.scan()?.frame()?;
+        let buffer = rt.scan()?.buffer()?;
+        rt.guarded(
+            |rt| {
+                self.set_scan(rt, frame)?;
+                self.go(rt)
+            },
+            |rt| {
+                rt.scan()?.set_frame(frame)?;
+                rt.scan()?.set_buffer(&buffer)
+            },
+        )
+    }
+}
+
+impl Pickup {
+    /// From state to state until one ends it.
+    fn go(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError> {
         let limit = self.config.max_duration_secs.map(Duration::from_secs);
         let mut steps = rt.cycles(None, limit);
         let mut state = State::Overview { area: 0 };

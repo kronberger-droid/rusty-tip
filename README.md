@@ -42,6 +42,7 @@ It ships as a CLI (`tip-prep`) and as a tool in the workbench (`rusty-tip-gui`).
 | `rusty-tip-gui` | The workbench. Connect once, then run a tool and watch it live: **Tip prep**, **Drift**, **Controllers** (operating points and loops). The Connection page shows the controller's state, signals and live readouts, History opens any past run from its log, and a `Mock` backend runs everything without hardware. |
 | `rusty-tip` | A JSON command line for scripts and agents: `describe`, `status`, `read`, `controllers`, `scan`, `frame`, `psd`, and `serve` for a headless connection. Read-only for now. |
 | `tip-prep` | Tip preparation from a TOML config, without a window. |
+| `o-tip` | Tip preparation and a dip into the CuOx rows in turn, until a tip passes. On the mock only so far. |
 | `rt-log` | Experiment logs in the terminal: `ls`, `summary`, `timeline`, `plot`, and `export` to CSV. |
 | `const-distance` | `plan` a constant-distance trajectory from a topograph; `baseline` sets up the constant-lift multi-pass scan it is compared against. |
 | `cuox-finder` | CuOx reconstruction rows in STM images of Cu(110), as JSON (`--features cuox`). |
@@ -53,7 +54,7 @@ Pre-built binaries from [GitHub Releases](https://github.com/kronberger-droid/ru
 From source:
 
 ```bash
-cargo build --release                 # rusty-tip, tip-prep, const-distance, rt-log
+cargo build --release                 # rusty-tip, tip-prep, o-tip, const-distance, rt-log
 cargo build --release --features cuox # + cuox-finder
 cargo build --release --features gui  # + rusty-tip-gui
 ```

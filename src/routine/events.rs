@@ -30,6 +30,20 @@ impl LogEvent for PanickedEvent {
     const KIND: &'static str = "routine/panicked";
 }
 
+/// One routine of a job that runs several is over. The outcome and the
+/// detail are spelled as in `run_finished`.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct FinishedEvent {
+    pub routine: String,
+    pub outcome: String,
+    pub detail: Option<String>,
+    pub duration_s: f64,
+}
+
+impl LogEvent for FinishedEvent {
+    const KIND: &'static str = "routine/finished";
+}
+
 /// The data stream's buffer at the end of the run, written after the final
 /// withdraw and before teardown stops the stream. The default buffer holds
 /// 10 000 frames: the last 20 s at 500 Hz, 10 s at 1 kHz, either way enough
@@ -72,6 +86,7 @@ pub fn log_schema() -> ToolSchema {
     ToolSchema::new("routine")
         .with::<CleanupFailedEvent>()
         .with::<PanickedEvent>()
+        .with::<FinishedEvent>()
         .with::<StreamDumpEvent>()
         .with::<SettingsLoadedEvent>()
         .with::<LayoutLoadedEvent>()
