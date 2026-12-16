@@ -74,6 +74,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **The step home retracts where Z grows toward the surface too.**
+  With `z_toward_surface = "increasing"` it was still +50 nm, which on such a machine goes into the surface, and the guard took it for backing off.
+  The same goes for backing off from contact.
+  The mock always retracted, whatever the setting; now it goes where the sign says.
 - **A signal off the stream is polled while the stream runs.**
   A batch read of one (`ReadStableSignal`, `read --samples`) was an error, though the stable read was written to poll it.
   `read --samples` takes at most 100 samples of a polled signal.

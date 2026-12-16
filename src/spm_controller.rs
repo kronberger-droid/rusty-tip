@@ -261,6 +261,9 @@ pub trait SpmController: Send {
     /// Switch a running auto-approach off. The tip stays where it is.
     fn auto_approach_stop(&mut self) -> Result<()>;
     fn set_z_setpoint(&mut self, setpoint: f64) -> Result<()>;
+    /// Set where [`go_z_home`](Self::go_z_home) goes, as a Z, or with
+    /// [`ZHomeMode::Relative`] as a change of it. Like
+    /// [`z_position`](Self::z_position) it can count either way.
     fn set_z_home(&mut self, mode: ZHomeMode, position: f64) -> Result<()>;
     /// Move the tip to the configured z-home position.
     fn go_z_home(&mut self) -> Result<()>;

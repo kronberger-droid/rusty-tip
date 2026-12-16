@@ -390,15 +390,12 @@ fn going_home_frees_a_tip_in_contact() {
             ..inert()
         };
         let mut mock = builder(scenario(rules)).z_toward_surface(toward).build();
-        let away = match toward {
-            TowardSurface::Decreasing => 1.0,
-            TowardSurface::Increasing => -1.0,
-        };
+        let away = -toward.nearer_by(1.0);
         mock.tip_shaper(&dip_config(700e-12, away), true, WAIT)
             .unwrap();
         let limit = mock.pll_limit_hz().unwrap();
         assert_eq!(freq_shift(&mut mock).abs(), limit);
-        mock.set_z_home(ZHomeMode::Relative, 10e-9).unwrap();
+        mock.set_z_home(ZHomeMode::Relative, away * 10e-9).unwrap();
         mock.go_z_home().unwrap();
         assert!(freq_shift(&mut mock).abs() < limit, "{toward:?}");
     }
