@@ -26,6 +26,7 @@ pub mod multi_pass;
 pub mod session;
 pub mod shutdown;
 pub mod signal_registry;
+pub mod sxm;
 
 // -- Analysis and display --
 pub mod analyzer;
