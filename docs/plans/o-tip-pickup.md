@@ -80,7 +80,7 @@ Red: does not exist yet.
 | FindRows | `scan_frame_data_grab`, `CuoxRowDetector` (bands with centre and edges, used offline by `cuox-finder`) | pixel → stage coordinates, choosing a point away from earlier dips |
 | Dip | `SpmController::tip_shaper` and the `TipShape` action (Nanonis Tip Shaper: feedback off, Z by `tip_lift_m`, bias, retract, restore) | a pickup preset: depth, bias, timing |
 | Image | scan handles | a scan-and-analyze step in a routine |
-| Classify | for termination, the signal is known: a Cu tip images the bands dark and featureless, an O tip as a textured checkerboard; shape is left to the fingerprint | a texture score or a classifier that says whether a fingerprint is worth taking |
+| Classify | for termination, the profile across the rows against the bare Cu beside them: a nearly flat, dark band with a Cu tip, rows reaching close to the height of the Cu with an O tip, with some overlap; shape is left to the fingerprint | a texture score or a classifier that says whether a fingerprint is worth taking |
 | Fingerprint | nothing | what the fingerprint is, a reference to compare against, a threshold |
 
 ## Labels from the fingerprint
@@ -121,7 +121,8 @@ Collecting needs it to carry on with the next dip or with Conditioning.
   Today's runner never scans for evaluation, only during the stability sweep.
   Each image state is scan → analyzer → decision.
   The `Analyzer` trait already has that shape and stays free of hardware.
-- Classify only needs *is there a checkerboard*, check A in [image-checks.md](image-checks.md).
+- Classify only needs *is this an O tip*, check A in [image-checks.md](image-checks.md).
+  Whether there is a checkerboard does not settle it, since some Cu tips show one too.
   *Does it look right*, check B, is left to the fingerprint, and worth adding only if fingerprints cost too much time on badly shaped tips.
 - Should check B be needed, co-tip-net's `SYMMETRY_PLAN.md` found that the inertia ratio and rotational autocorrelation do not separate good from bad CO tips.
   On the CuOx checkerboard a hand-made metric may do better, since the lattice is periodic: a doubled or tilted apex shows up as ghost spots or an anisotropic spot shape against a known lattice.

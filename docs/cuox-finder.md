@@ -4,7 +4,9 @@ On Cu(110) with oxygen, the CuOx added rows form parallel stripes.
 Which way they run and where they are is the first thing a routine needs before it can do anything on them, for example dip into one.
 `CuoxRowDetector` finds them in a single image, and the `cuox-finder` binary runs it on an image file and prints what it found.
 
-It finds the stripes with either tip: a Cu tip images them as dark, featureless bands, an O tip as a textured checkerboard.
+It finds the stripes with either tip.
+A Cu tip shows them as dark bands, nearly flat or with lines along the rows; an O tip resolves the rows, with their tops close to the height of the bare Cu beside them ([Conti et al. 2026](https://doi.org/10.1021/acsnano.5c19629), Figure S8).
+The two overlap, since a sharp Cu tip resolves the rows as well.
 It does **not** tell the two tips apart; it only says where the bands are.
 
 ## Running it
