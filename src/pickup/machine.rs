@@ -54,6 +54,15 @@ impl PickupEnd {
         matches!(self, Self::Contact | Self::OutOfRange | Self::NoChange)
     }
 
+    /// Whether tip prep has to pulse even if it finds the tip sharp, since it
+    /// would hand the same tip back.
+    pub fn needs_pulse(self) -> bool {
+        match self {
+            Self::OutOfRange | Self::NoChange => true,
+            Self::Passed | Self::Contact | Self::NoBands => false,
+        }
+    }
+
     /// In words, for the log.
     pub fn reason(self) -> &'static str {
         match self {
