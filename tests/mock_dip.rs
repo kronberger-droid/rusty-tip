@@ -6,6 +6,7 @@ mod common;
 use std::time::Duration;
 
 use common::{CURRENT, FREQ_SHIFT, WAIT, Z, plain, record};
+use nanonis_rs::motor::MotorDisplacement;
 use rusty_tip::controllers::ControllerId;
 use rusty_tip::machine_state::{TipCondition, TowardSurface};
 use rusty_tip::mock_controller::{
@@ -335,7 +336,11 @@ fn a_pit_has_no_oxygen_left_and_a_coarse_step_leaves_it_behind() {
         "the same place, from further up"
     );
     mock.move_motor(MotorDirection::XPlus, 10, true).unwrap();
-    assert_ne!(scan(&mut mock, Z), before);
+    let beside = scan(&mut mock, Z);
+    assert_ne!(beside, before);
+    let aside = MotorDisplacement { x: 10, y: 0, z: 0 };
+    mock.move_motor_3d(aside, true).unwrap();
+    assert_ne!(scan(&mut mock, Z), beside);
 }
 
 #[test]
