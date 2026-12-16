@@ -1,18 +1,15 @@
 //! What a scan on the mock shows: Cu(110) with CuOx bands, seen by a tip
 //! whose true state the mock records.
 
-use std::time::Duration;
+mod common;
 
+use common::{FREQ_SHIFT, WAIT, Z, plain, record, scan, scan_to_the_end};
 use rusty_tip::machine_state::TipCondition;
-use rusty_tip::mock_controller::{Contrast, CuOxSurface, MockController, SurfaceScenario, TipLook};
-use rusty_tip::spm_controller::{ScanBuffer, SpmController};
+use rusty_tip::mock_controller::{Contrast, MockController, SurfaceScenario, TipLook};
+use rusty_tip::spm_controller::SpmController;
 use rusty_tip::{
     Position, ScanAction, ScanDirection, ScanFrame, ScanLineEnd, ScanLineMovement, SignalIndex,
 };
-
-const CURRENT: SignalIndex = SignalIndex(0);
-const FREQ_SHIFT: SignalIndex = SignalIndex(2);
-const Z: SignalIndex = SignalIndex(3);
 
 const PIXELS: usize = 400;
 const LINES: usize = 100;
@@ -26,27 +23,8 @@ fn mock(scenario: SurfaceScenario) -> MockController {
         .build();
     mock.scan_frame_set(ScanFrame::new(Position::new(0.0, 0.0), 4e-9, 2e-9, 0.0))
         .unwrap();
-    mock.scan_buffer_set(&ScanBuffer {
-        channels: vec![CURRENT, FREQ_SHIFT, Z],
-        pixels: PIXELS as i32,
-        lines: LINES as i32,
-    })
-    .unwrap();
+    record(&mut mock, PIXELS, LINES);
     mock
-}
-
-/// No noise and no tilt, and a tip that is plainly what it is.
-fn plain(tip: TipCondition) -> SurfaceScenario {
-    SurfaceScenario {
-        surface: CuOxSurface {
-            tilt: (0.0, 0.0),
-            noise_m: 0.0,
-            ..CuOxSurface::default()
-        },
-        ..SurfaceScenario::default()
-    }
-    .tip(tip)
-    .contrast(Contrast::Clear)
 }
 
 fn grab(mock: &mut MockController, signal: SignalIndex) -> Vec<Vec<f32>> {
@@ -58,21 +36,7 @@ fn start(mock: &mut MockController, direction: ScanDirection) {
 }
 
 fn wait(mock: &mut MockController) -> ScanLineEnd {
-    mock.scan_wait_end_of_line(Duration::from_millis(1))
-        .unwrap()
-}
-
-fn scan_to_the_end(mock: &mut MockController) {
-    while mock.scan_status().unwrap() {
-        assert!(!wait(mock).timed_out);
-    }
-}
-
-/// A whole scan of this signal.
-fn scan(mock: &mut MockController, signal: SignalIndex) -> Vec<Vec<f32>> {
-    start(mock, ScanDirection::Down);
-    scan_to_the_end(mock);
-    grab(mock, signal)
+    mock.scan_wait_end_of_line(WAIT).unwrap()
 }
 
 /// Positions of the local maxima.
@@ -99,7 +63,7 @@ fn span(values: impl IntoIterator<Item = f64>) -> f64 {
 
 #[test]
 fn a_band_has_the_lattice_of_cuox() {
-    let mut mock = mock(plain(TipCondition::Oxygen));
+    let mut mock = mock(plain().tip(TipCondition::Oxygen));
     let frame = scan(&mut mock, Z);
 
     let profile: Vec<f64> = (0..PIXELS)
@@ -118,7 +82,7 @@ fn a_band_has_the_lattice_of_cuox() {
 
 #[test]
 fn bands_stay_where_they_are_on_the_surface() {
-    let mut mock = mock(plain(TipCondition::Oxygen));
+    let mut mock = mock(plain().tip(TipCondition::Oxygen));
     let before = scan(&mut mock, Z);
     // 0.5 nm to the right is 50 pixels.
     mock.scan_frame_set(ScanFrame::new(Position::new(5e-10, 0.0), 4e-9, 2e-9, 0.0))
@@ -186,7 +150,9 @@ fn a_signal_that_is_not_recorded_has_no_frame() {
 
 #[test]
 fn the_tip_changes_in_the_middle_of_a_scan() {
-    let scenario = plain(TipCondition::Sharp).tip_change(0, 50, TipCondition::Oxygen);
+    let scenario = plain()
+        .tip(TipCondition::Sharp)
+        .tip_change(0, 50, TipCondition::Oxygen);
     let mut mock = mock(scenario);
     let truth = mock.observations();
     start(&mut mock, ScanDirection::Down);

@@ -13,6 +13,7 @@
 //! * **Surface** — what a scan shows: Cu(110) with CuOx bands, drawn line by
 //!   line by a tip that is clean, carries an O atom or is damaged. See
 //!   [`surface`] and [`MockControllerBuilder::surface`].
+//! * **Dips** — what going into that surface does to the tip. See [`dip`].
 //! * **Fault injection** — make any controller method fail on its Nth call (or
 //!   every call) with a chosen [`FaultKind`], including a connection drop. This
 //!   is how you test that the routine cleans up (withdraws, tears down) when an
@@ -77,15 +78,17 @@ use crate::controllers::{
 };
 use crate::loop_model::{Sample, ZLoop};
 
+pub mod dip;
 pub mod sim;
 pub mod surface;
-use crate::machine_state::TipCondition;
+use crate::machine_state::{TipCondition, TowardSurface};
 use crate::signal_registry::SignalIndex;
+pub use dip::{DipOdds, DipRules, MockDip};
 use nanonis_rs::scan::{ScanLineEnd, ScanLineMovement};
 pub use sim::{DriftScenario, FreqShiftNoise, ZNoise};
 use sim::{FreqShiftState, ZState};
 pub use surface::{Contrast, CuOxSurface, SurfaceScenario, TipLook};
-use surface::{RETRACE_OFFSET_M, SurfaceSignals, SurfaceSim, frame_size};
+use surface::{Instrument, RETRACE_OFFSET_M, SurfaceSignals, SurfaceSim, frame_size};
 
 use crate::spm_controller::{
     AcquisitionMode, Capability, DataStreamStatus, DriftComp, Result, ScanBuffer, SpmController,
@@ -226,6 +229,9 @@ pub struct MockObservations {
     /// What the tip was for every line of the latest scan, in the order
     /// scanned.
     pub scanned_tips: Vec<TipCondition>,
+    /// Every dip of the Tip Shaper, and every other time the tip went into
+    /// the surface, once it was out again.
+    pub dips: Vec<MockDip>,
 }
 
 impl Default for MockObservations {
@@ -272,6 +278,7 @@ impl Default for MockObservations {
             tip: None,
             tip_look: None,
             scanned_tips: Vec::new(),
+            dips: Vec::new(),
             scan_line_ends: VecDeque::new(),
             scan_buffer: ScanBuffer {
                 channels: vec![SignalIndex(0), SignalIndex(30)],
@@ -396,6 +403,11 @@ pub struct MockController {
     loop_sim: Option<LoopSim>,
     /// What a scan shows, when [`MockControllerBuilder::surface`] set it up.
     surface: Option<SurfaceSim>,
+    /// `1.0` where Z grows away from the surface, `-1.0` toward it. Inside
+    /// the mock Z grows away; this is applied to what goes in and out.
+    z_sign: f64,
+    /// The height the loop last held, grown away from the surface.
+    held_z_m: f64,
 }
 
 /// The Z loop model behind the mock's Z-controller: which signal indices
@@ -411,6 +423,8 @@ struct LoopSim {
     /// Relative scatter on the current and absolute on Z, per sample.
     current_noise: f64,
     z_noise_m: f64,
+    /// As [`MockController::z_sign`].
+    z_sign: f64,
     model: ZLoop,
     last_tap: Option<Instant>,
 }
@@ -434,13 +448,123 @@ impl MockController {
         }
     }
 
-    /// The loop as a Z move leaves it: open after a withdraw or going home,
-    /// closed on landing.
-    fn z_loop_moved(&mut self, closed: bool) {
+    /// Whether the loop holds the tip.
+    fn loop_closed(&self) -> bool {
+        let obs = self.obs.lock();
+        obs.z_controller_on && !obs.safe_tip_tripped
+    }
+
+    /// Where the tip is, grown away from the surface.
+    fn z_m(&self) -> f64 {
+        match &self.loop_sim {
+            Some(sim) => sim.model.z_m,
+            None => self.z_sign * self.obs.lock().z_position_m,
+        }
+    }
+
+    /// Put the tip somewhere with the loop open.
+    fn place_z(&mut self, z_m: f64) {
+        self.obs.lock().z_position_m = self.z_sign * z_m;
+        if let Some(sim) = &mut self.loop_sim {
+            sim.model.place(z_m);
+        }
+        self.follow_tip();
+    }
+
+    /// Remember the height depths are counted from, while the loop holds it.
+    fn note_held_z(&mut self) {
+        if self.loop_closed() {
+            self.held_z_m = self.z_m();
+        }
+    }
+
+    /// Open or close the loop, everywhere that is kept. Opened, depths count
+    /// from the height it held; closed, it brings the tip back there.
+    fn switch_z_loop(&mut self, closed: bool) {
+        if !closed {
+            self.note_held_z();
+        }
         self.obs.lock().z_controller_on = closed;
         if let Some(l) = self.loops.get_mut(&ControllerId::Z) {
             l.enabled = closed;
         }
+        match &mut self.loop_sim {
+            Some(sim) => sim.switch(closed),
+            None if closed => self.obs.lock().z_position_m = self.z_sign * self.held_z_m,
+            None => {}
+        }
+        self.follow_tip();
+    }
+
+    fn instrument(&self) -> Instrument {
+        let closed = self.loop_closed();
+        Instrument {
+            depth_m: if closed {
+                0.0
+            } else {
+                self.held_z_m - self.z_m()
+            },
+            position: self.position,
+            pll_limit_hz: self.df_rail_hz.unwrap_or(MOCK_PLL_LIMIT_HZ),
+            current_a: match &self.loop_sim {
+                Some(sim) => sim.model.sample().current_a,
+                // No loop model: the current is on the setpoint whenever the
+                // loop is closed, and zero when it is open, which is what a
+                // landing gate needs to see.
+                None if closed => self.obs.lock().z_setpoint,
+                None => 0.0,
+            },
+        }
+    }
+
+    /// Let the surface know where the tip is. Called wherever that matters
+    /// and not only where it moves, so no way of moving it can be missed.
+    fn follow_tip(&mut self) -> Instrument {
+        let at = self.instrument();
+        if self
+            .surface
+            .as_ref()
+            .is_some_and(|sim| sim.touches(at.depth_m))
+        {
+            self.settle_tip();
+        }
+        if let Some(sim) = &mut self.surface {
+            sim.follow(at, &mut self.obs.lock());
+        }
+        at
+    }
+
+    /// Ask the tip model for the shift of the tip there is.
+    fn ask_tip_model(&mut self) -> f64 {
+        let mut obs = self.obs.lock();
+        let value = (self.model)(&obs);
+        obs.freq_reads += 1;
+        obs.freq_values.push(value);
+        value
+    }
+
+    /// Have the tip model say what the tip is.
+    fn condition_tip(&mut self) {
+        let value = self.ask_tip_model();
+        if let Some(sim) = &mut self.surface {
+            sim.condition(value, &mut self.obs.lock());
+        }
+    }
+
+    /// Have the tip ready that the last pulse made, before it is used.
+    fn settle_tip(&mut self) {
+        if self.surface.as_ref().is_some_and(|sim| sim.pulse_pending) {
+            self.condition_tip();
+        }
+    }
+
+    /// The frequency shift over a surface, or `None` without one.
+    fn surface_freq_shift(&mut self) -> Option<f64> {
+        let at = self.follow_tip();
+        if self.surface.as_ref()?.from_pulses {
+            self.condition_tip();
+        }
+        Some(self.surface.as_ref()?.freq_shift_hz(at, &self.obs.lock()))
     }
 }
 
@@ -463,19 +587,22 @@ impl LoopSim {
             model.p_gain_m = p.p_gain_m;
             model.time_constant_s = p.time_constant_s;
         }
-        if loop_state.enabled != self.model.enabled {
-            if loop_state.enabled {
-                self.model.engage();
-            } else {
-                self.model.disengage();
-            }
+        self.switch(loop_state.enabled);
+    }
+
+    /// Engaging anew would start the PI terms over, so only on a change.
+    fn switch(&mut self, on: bool) {
+        match (on, self.model.enabled) {
+            (true, false) => self.model.engage(),
+            (false, true) => self.model.disengage(),
+            _ => {}
         }
     }
 
     /// One sample of the owned signal, with scatter.
     fn value(&self, index: SignalIndex, sample: Sample, rng: &mut Rng) -> f64 {
         if index == self.z_index {
-            sample.z_m + rng.normal() * self.z_noise_m
+            self.z_sign * (sample.z_m + rng.normal() * self.z_noise_m)
         } else if index == self.current_index {
             sample.current_a * (1.0 + rng.normal() * self.current_noise)
         } else {
@@ -562,30 +689,15 @@ impl MockController {
             return sim.value(index, sample, &mut self.noise_rng);
         }
         if index == self.current_index && index != self.freq_shift_index {
-            // No loop model: the current is on the setpoint whenever the
-            // loop is closed, and zero when it is open, which is what a
-            // landing gate needs to see.
-            let obs = self.obs.lock();
-            return if obs.z_controller_on {
-                obs.z_setpoint
-            } else {
-                0.0
-            };
+            return self.instrument().current_a;
         }
         if index != self.freq_shift_index {
             return self.default_signal;
         }
-        // Disjoint field borrow: the guard borrows `self.obs` while the model
-        // call borrows `self.model` mutably — different fields, so this is OK.
-        let value = {
-            let obs = self.obs.lock();
-            (self.model)(&obs)
-        };
-        let mut obs = self.obs.lock();
-        obs.freq_reads += 1;
-        obs.freq_values.push(value);
-        drop(obs);
-        value
+        if let Some(value) = self.surface_freq_shift() {
+            return value;
+        }
+        self.ask_tip_model()
     }
 }
 
@@ -759,6 +871,13 @@ impl SpmController for MockController {
         // up as a regression slope and trip `ReadStableSignal`'s `max_slope`
         // (0.5 Hz/s by default), stalling the routine in retry backoff.
         let value = self.signal_value(index);
+        // In contact the PLL streams its limit, with no scatter at all.
+        if index == self.freq_shift_index
+            && self.surface.is_some()
+            && value.abs() >= self.instrument().pll_limit_hz
+        {
+            return Ok(vec![value; num_samples]);
+        }
 
         if index == self.freq_shift_index && (self.df_noise.is_some() || self.df_rail_hz.is_some())
         {
@@ -820,6 +939,9 @@ impl SpmController for MockController {
     ) -> Result<()> {
         self.enter("bias_pulse")?;
         self.obs.lock().pulses.push(voltage);
+        if let Some(sim) = &mut self.surface {
+            sim.pulsed();
+        }
         Ok(())
     }
 
@@ -832,11 +954,8 @@ impl SpmController for MockController {
             obs.withdraw_count += 1;
             obs.scan_running = false;
         }
-        if let Some(sim) = &mut self.loop_sim {
-            sim.model.disengage();
-            sim.model.place(WITHDRAWN_Z_M);
-        }
-        self.z_loop_moved(false);
+        self.switch_z_loop(false);
+        self.place_z(self.held_z_m + WITHDRAWN_Z_M);
         Ok(())
     }
 
@@ -847,13 +966,12 @@ impl SpmController for MockController {
             obs.approach_count += 1;
             obs.z_position_m = 0.0;
         }
-        // An approach closes the loop, as the module does.
-        self.z_loop_moved(true);
         self.approach_polls_left = self.approach_polls;
         if let Some(sim) = &mut self.loop_sim {
             sim.model.place(APPROACHED_Z_M);
-            sim.model.engage();
         }
+        // An approach closes the loop, as the module does.
+        self.switch_z_loop(true);
         Ok(())
     }
 
@@ -893,39 +1011,25 @@ impl SpmController for MockController {
 
     fn go_z_home(&mut self) -> Result<()> {
         self.enter("go_z_home")?;
-        let home = {
-            let mut obs = self.obs.lock();
-            obs.z_position_m += obs.z_home_m;
-            obs.z_home_m
-        };
-        if let Some(sim) = &mut self.loop_sim {
-            sim.model.disengage();
-            sim.model.place(sim.model.z_m + home);
-        }
-        self.z_loop_moved(false);
+        self.switch_z_loop(false);
+        let home_m = self.obs.lock().z_home_m;
+        self.place_z(self.z_m() + home_m);
         Ok(())
     }
 
     fn z_position(&mut self) -> Result<f64> {
         self.enter("z_position")?;
-        Ok(match &self.loop_sim {
-            Some(sim) => sim.model.z_m,
-            None => self.obs.lock().z_position_m,
-        })
+        Ok(self.z_sign * self.z_m())
     }
 
     fn set_z_position(&mut self, z_m: f64) -> Result<()> {
         self.enter("set_z_position")?;
-        let mut obs = self.obs.lock();
-        if obs.z_controller_on && !obs.safe_tip_tripped {
+        if self.loop_closed() {
             return Err(SpmError::Workflow(
                 "the tip can only be placed in Z with the Z-controller off; it is on".into(),
             ));
         }
-        obs.z_position_m = z_m;
-        if let Some(sim) = &mut self.loop_sim {
-            sim.model.place(z_m);
-        }
+        self.place_z(self.z_sign * z_m);
         Ok(())
     }
 
@@ -1008,18 +1112,16 @@ impl SpmController for MockController {
 
     fn set_controller_enabled(&mut self, id: ControllerId, on: bool) -> Result<()> {
         self.enter("set_controller_enabled")?;
+        // The Z loop can always be switched, defined or not: a routine's
+        // second landing is made on it.
+        if id == ControllerId::Z {
+            self.switch_z_loop(on);
+            self.sync_z_loop();
+            return Ok(());
+        }
         match self.loops.get_mut(&id) {
             Some(l) => {
                 l.enabled = on;
-                if id == ControllerId::Z {
-                    self.sync_z_loop();
-                }
-                Ok(())
-            }
-            // The Z loop can always be switched, defined or not: a
-            // routine's second landing is made on it.
-            None if id == ControllerId::Z => {
-                self.obs.lock().z_controller_on = on;
                 Ok(())
             }
             None => Err(SpmError::Workflow(format!(
@@ -1043,9 +1145,14 @@ impl SpmController for MockController {
 
     // -- Motor --
 
-    fn move_motor(&mut self, _direction: MotorDirection, _steps: u16, _wait: bool) -> Result<()> {
+    fn move_motor(&mut self, direction: MotorDirection, _steps: u16, _wait: bool) -> Result<()> {
         self.enter("move_motor")?;
         self.obs.lock().motor_moves += 1;
+        if !matches!(direction, MotorDirection::ZPlus | MotorDirection::ZMinus)
+            && let Some(sim) = &mut self.surface
+        {
+            sim.new_area();
+        }
         Ok(())
     }
 
@@ -1055,12 +1162,20 @@ impl SpmController for MockController {
         obs.motor_moves += 1;
         obs.motor_displacements
             .push((displacement.x, displacement.y, displacement.z));
+        if (displacement.x, displacement.y) != (0, 0)
+            && let Some(sim) = &mut self.surface
+        {
+            sim.new_area();
+        }
         Ok(())
     }
 
     fn move_motor_closed_loop(&mut self, _target: Position3D, _mode: MovementMode) -> Result<()> {
         self.enter("move_motor_closed_loop")?;
         self.obs.lock().motor_moves += 1;
+        if let Some(sim) = &mut self.surface {
+            sim.new_area();
+        }
         Ok(())
     }
 
@@ -1146,13 +1261,15 @@ impl SpmController for MockController {
 
     fn scan_wait_end_of_line(&mut self, _timeout: Duration) -> Result<ScanLineEnd> {
         self.enter("scan_wait_end_of_line")?;
+        self.settle_tip();
+        let at = self.follow_tip();
         let mut obs = self.obs.lock();
         if let Some(scripted) = obs.scan_line_ends.pop_front() {
             return Ok(scripted);
         }
         if obs.scan_running
             && let Some(sim) = &mut self.surface
-            && let Some(end) = sim.next_line(&mut obs)
+            && let Some(end) = sim.next_line(at, &mut obs)
         {
             return Ok(end);
         }
@@ -1267,11 +1384,40 @@ impl SpmController for MockController {
 
     fn tip_shaper(
         &mut self,
-        _config: &TipShaperConfig,
+        config: &TipShaperConfig,
         _wait: bool,
         _timeout: Duration,
     ) -> Result<()> {
         self.enter("tip_shaper")?;
+        if self.surface.is_none() {
+            return Ok(());
+        }
+        self.settle_tip();
+        let was_closed = self.loop_closed();
+        if was_closed && let Some(sim) = &mut self.loop_sim {
+            // The loop has long settled by the time anyone dips.
+            sim.model.settle(1e-3, 0.01, 5e-3, 0.1);
+        }
+        self.switch_z_loop(false);
+        if let Some(sim) = &mut self.loop_sim {
+            sim.model.disengage();
+        }
+        // Two ramps, each from where the last one ended.
+        let mut deepest = self.instrument().depth_m;
+        for lift_m in [config.tip_lift_m, config.lift_height_m] {
+            self.place_z(self.z_m() + self.z_sign * f64::from(lift_m));
+            deepest = deepest.max(self.instrument().depth_m);
+        }
+        let position = self.position;
+        if let Some(sim) = &mut self.surface
+            && !sim.touches(deepest)
+        {
+            sim.dipped(deepest, position, &mut self.obs.lock());
+        }
+        if config.restore_feedback && was_closed {
+            self.place_z(self.held_z_m);
+            self.switch_z_loop(true);
+        }
         Ok(())
     }
 
@@ -1284,7 +1430,7 @@ impl SpmController for MockController {
 
     fn pll_limit_hz(&mut self) -> Result<f64> {
         self.enter("pll_limit_hz")?;
-        Ok(self.df_rail_hz.unwrap_or(MOCK_PLL_LIMIT_HZ))
+        Ok(self.instrument().pll_limit_hz)
     }
 
     // -- Safe Tip --
@@ -1361,6 +1507,7 @@ pub struct MockControllerBuilder {
     z_drift: Option<(SignalIndex, DriftScenario)>,
     loop_sim: Option<LoopSim>,
     surface: Option<(SignalIndex, SurfaceScenario)>,
+    toward: TowardSurface,
 }
 
 impl MockControllerBuilder {
@@ -1381,6 +1528,7 @@ impl MockControllerBuilder {
             z_drift: None,
             loop_sim: None,
             surface: None,
+            toward: TowardSurface::Decreasing,
             faults_once: HashMap::new(),
             faults_always: HashMap::new(),
             capabilities: all_capabilities(),
@@ -1498,12 +1646,26 @@ impl MockControllerBuilder {
             connected: self.start_connected,
             ..Default::default()
         };
+        let z_sign = match self.toward {
+            TowardSurface::Decreasing => 1.0,
+            TowardSurface::Increasing => -1.0,
+        };
+        let mut loop_sim = self.loop_sim;
+        if let Some(sim) = &mut loop_sim {
+            sim.z_sign = z_sign;
+            // Over a surface the shift is the tip's, not the loop model's.
+            if self.surface.is_some() {
+                sim.freq_shift_index = None;
+            }
+        }
+        let held_z_m = loop_sim.as_ref().map_or(0.0, |sim| sim.model.z_m);
         let surface = self.surface.map(|(z, scenario)| {
             let signals = SurfaceSignals {
                 z,
                 current: self.current_index,
                 freq_shift: self.freq_shift_index,
                 other: self.default_signal,
+                z_sign,
             };
             SurfaceSim::new(scenario, signals, self.noise_seed, &mut obs)
         });
@@ -1532,8 +1694,10 @@ impl MockControllerBuilder {
                 scenario,
             }),
             loops: mock_controllers(),
-            loop_sim: self.loop_sim,
+            loop_sim,
             surface,
+            z_sign,
+            held_z_m,
         }
     }
 
@@ -1588,6 +1752,7 @@ impl MockControllerBuilder {
             rate_hz: 1000.0,
             current_noise: 0.02,
             z_noise_m: 1e-12,
+            z_sign: 1.0,
             model,
             last_tap: None,
         });
@@ -1599,11 +1764,24 @@ impl MockControllerBuilder {
     ///
     /// A scan advances by one line in one direction with every
     /// `scan_wait_end_of_line`, and by nothing else: no time passes while
-    /// nobody waits. Until the first one starts, a frame reads NaN. The true
-    /// tip is in [`MockObservations::tip`]. The signal
-    /// the tip model answers for is not tied to it outside a scan.
+    /// nobody waits. Until the first one starts, a frame reads NaN.
+    ///
+    /// The frequency shift is the tip's own, live and in a scan, and the tip
+    /// changes with dips as [`DipRules`] say. The tip model only counts with
+    /// [`SurfaceScenario::conditioned_by_pulses`]. The true tip is in
+    /// [`MockObservations::tip`].
     pub fn surface(mut self, z: SignalIndex, scenario: SurfaceScenario) -> Self {
         self.surface = Some((z, scenario));
+        self
+    }
+
+    /// Which way Z counts, in and out. It grows away from the surface unless
+    /// this says otherwise; the lab notes have it the other way round. Holds
+    /// for the Z of a [`loop_model`](Self::loop_model), of a
+    /// [`surface`](Self::surface), of `z_position` and of the Tip Shaper, but
+    /// not for [`z_drift`](Self::z_drift), whose sign is its own.
+    pub fn z_toward_surface(mut self, toward: TowardSurface) -> Self {
+        self.toward = toward;
         self
     }
 
