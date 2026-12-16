@@ -26,6 +26,7 @@
 //! number of the first line nor the order of the rows in a scan going up has
 //! to be known. Neither is documented.
 
+use std::borrow::Borrow;
 use std::time::Duration;
 
 use crate::line_classifier::{ScanContext, ScanLine};
@@ -192,13 +193,13 @@ impl LineReader {
 }
 
 /// For every row whether all channels have all of it.
-fn finished_rows(frames: &[Pixels]) -> Vec<bool> {
-    let rows = frames.first().map_or(0, Vec::len);
+pub(crate) fn finished_rows<F: Borrow<Pixels>>(frames: &[F]) -> Vec<bool> {
+    let rows = frames.first().map_or(0, |frame| frame.borrow().len());
     (0..rows)
         .map(|row| {
             frames
                 .iter()
-                .all(|frame| frame[row].iter().all(|v| v.is_finite()))
+                .all(|frame| frame.borrow()[row].iter().all(|v| v.is_finite()))
         })
         .collect()
 }
