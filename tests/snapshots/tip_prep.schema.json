@@ -19,7 +19,7 @@
             "type": "number"
           },
           "freq_shift": {
-            "description": "Frequency shift measured after the reposition, in Hz.",
+            "description": "Frequency shift measured after the reposition, in Hz. Not a reading\nwhen the tip landed in contact, see [`ContactEvent`].",
             "format": "double",
             "type": "number"
           },
@@ -163,6 +163,45 @@
           "pulse_voltage"
         ],
         "title": "MaxPulseEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "tip_prep/contact",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The frequency shift sat at the PLL's limit or was frozen, so the tip is\ntaken to be in contact. One per site.",
+        "properties": {
+          "freq_shift": {
+            "description": "Mean of the batch, in Hz.",
+            "format": "double",
+            "type": "number"
+          },
+          "frozen": {
+            "description": "Whether most of the batch was one exact value.",
+            "type": "boolean"
+          },
+          "in_a_row": {
+            "description": "Sites in contact in a row, this one included. At the configured\nnumber the tip backs off and pulses.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limit_hz": {
+            "description": "Largest shift the PLL can follow, in Hz, unless the controller\ncould not say.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "freq_shift",
+          "frozen",
+          "in_a_row"
+        ],
+        "title": "ContactEvent",
         "type": "object"
       }
     },

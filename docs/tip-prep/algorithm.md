@@ -82,7 +82,7 @@ sequenceDiagram
     R->>H: signals.read_stable()
     H->>S: batches of data_collection_duration_ms
     S-->>H: Δf samples
-    H-->>R: Δf (or reposition to next site / max pulse / Err)
+    H-->>R: Δf (or contact / next site / max pulse / Err)
     R->>E: tip_prep/cycle {Δf, voltage, ...}
     alt Δf in sharp window
         R->>R: handle_stability (confirm, sweep)
@@ -96,7 +96,8 @@ sequenceDiagram
 Every Δf reading in the routine is a *stable read* (`read_stable`).
 A reading is a batch of stream samples, and a batch is trusted only if it passes three gates: noise (standard deviation), slope (regression slope in Hz/s), and not frozen (less than half of the samples are one exact value).
 A failing batch is retried with backoff at the same site.
-A site that never gives a stable batch is abandoned for a fresh one, and when every site fails the routine either rescues the tip once with a maximum pulse or gives up with an error:
+A site that never gives a stable batch is abandoned for a fresh one, and when every site fails the routine rescues the tip once with a maximum pulse, and gives up with an error if that did not help.
+Contact is looked for before the gates and counted on its own:
 
 ```mermaid
 stateDiagram-v2
@@ -104,19 +105,39 @@ stateDiagram-v2
     [*] --> Site
     Site: ReadStableSignal at site k<br/>noise + slope + not-frozen gates,<br/>retries with backoff
     Site --> [*]: stable batch → Δf
+    Site --> NextSite: contact, fewer than<br/>max_contacts in a row
+    Site --> Contact: contact, max_contacts<br/>in a row
+    Contact: back off in<br/>the next cycle
+    Contact --> [*]
     Site --> NextSite: unstable, k < max_unstable_sites
     NextSite: reposition
     NextSite --> Site
     Site --> AllFailed: every site unstable
-    AllFailed --> Error: any reading frozen
-    AllFailed --> Rescue: noisy, first time
+    AllFailed --> Rescue: first time
     Rescue: max pulse (no strategy reset),<br/>reposition
     Rescue --> Site
-    AllFailed --> Error: noisy, second time
+    AllFailed --> Error: second time
 ```
 
-A frozen reading is always an error.
-It means the PLL is at its rail or out of lock, most likely with the tip in contact, and a pulse there would short the bias through the tip.
+### Contact
+
+A frequency shift within 2 % of the PLL's limit, or a frozen one, means the PLL has lost the resonance, most likely with the tip in contact.
+A pulse there would short the bias through the tip, so none is fired.
+The limit is read from the controller at the start of the run and logged; without it only the frozen reading counts.
+
+The tip moves to a fresh site.
+After `max_contacts` sites in a row the next cycle backs off instead of pulsing where the tip is:
+
+1. Go home, `back_off_nm` off the surface, and read again.
+2. No shift yet: wait `relock_wait_ms` and read again.
+3. A shift at either read: fire the method's hardest pulse there.
+4. Still none: withdraw, wait and read; then switch the PLL's loops off and on, wait and read.
+   If that brings the shift back the tip moves on without a pulse.
+5. Still none with the tip withdrawn: it is not contact but the PLL or the sensor, and the run ends in an error.
+   It also ends there if somebody switched one of the loops off.
+
+It is a cycle like any other, so a tip that stays in contact ends at the cycle limit or the time budget.
+With `contact_guard.enabled = false` a frozen reading ends the run and a shift at the limit is not looked for.
 
 ## Confirmation
 
@@ -181,6 +202,9 @@ stateDiagram-v2
         [*] --> Budget
         Budget: take reload,<br/>cycles.next()
         Budget --> Pulse: budget left
+        Budget --> BackOff: budget left,<br/>tip in contact
+        BackOff: back off, read,<br/>max pulse off the surface
+        BackOff --> Settle
         Pulse: bias pulse<br/>(voltage from strategy, Z held)
         Pulse --> Settle
         Settle --> Reposition
@@ -188,20 +212,23 @@ stateDiagram-v2
         Reposition --> Read
         Read: Read Δf<br/>(read_stable)
         Read --> Update: out of window
+        Read --> Budget: in contact
         Update: pulse.update_voltage
         Update --> Budget
     }
     Pulsing --> Ended: cycle limit,<br/>timeout, Ctrl+C
     Pulsing --> Confirming: Δf in sharp window
+    Pulsing --> Failed: no Δf even withdrawn
 
     Confirming: Confirming<br/>3× (reposition + read_stable)
-    Confirming --> Pulsing: a read out of window<br/>(NotSharp, no strategy reset)
+    Confirming --> Pulsing: a read out of window or in contact<br/>(NotSharp, no strategy reset)
     Confirming --> Completed: check_stability off
     Confirming --> StabilityCheck: all 3 in window
 
     StabilityCheck: StabilityCheck<br/>bias sweeps while scanning,<br/>re-approach, read final Δf
     StabilityCheck --> Completed: |Δf_final − baseline|<br/>≤ stable_tip_allowed_change
     StabilityCheck --> Reshape: drift too large
+    StabilityCheck --> Pulsing: in contact<br/>(strategy reset, no pulse here)
     StabilityCheck --> Failed: scan does not start in 5 s
 
     Reshape: Unstable<br/>max pulse (tip engaged),<br/>reposition, read, strategy reset

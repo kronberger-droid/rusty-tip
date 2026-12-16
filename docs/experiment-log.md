@@ -61,7 +61,7 @@ UPDATE_SNAPSHOTS=1 cargo test --test experiment_log
 
 That diff, committed with the change, is the format's changelog.
 
-Tip prep declares `tip_prep/cycle` (one per pulse cycle: cycle number, elapsed seconds, the frequency shift measured after the reposition, the pulse voltage as fired with its sign, whether it was sharp), `tip_prep/phase` (`pulsing`, `confirming`, `stability_check` with the baseline, `stable` or `unstable` with the final read), `tip_prep/max_pulse`, `tip_prep/config_reloaded` (a config applied mid-run), and `controller/applied` and `controller/read`.
+Tip prep declares `tip_prep/cycle` (one per pulse cycle: cycle number, elapsed seconds, the frequency shift measured after the reposition, the pulse voltage as fired with its sign, whether it was sharp), `tip_prep/phase` (`pulsing`, `confirming`, `stability_check` with the baseline, `stable` or `unstable` with the final read), `tip_prep/max_pulse`, `tip_prep/contact` (one per site where the tip was in contact: the frequency shift, the PLL's limit, whether it was frozen, how many in a row), `tip_prep/config_reloaded` (a config applied mid-run), and `controller/applied` and `controller/read`.
 The routine harness adds `routine/cleanup_failed`, `routine/panicked`, `routine/stream_dump`, `routine/settings_loaded` and `routine/layout_loaded` to every routine's schema.
 The drift actions declare `drift/burst` (one per measurement burst of a compensation: its role, the velocity in effect, the drift measured and its standard error), which the drift routine includes.
 

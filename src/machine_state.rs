@@ -83,11 +83,16 @@ pub struct PllState {
     pub loops_on: bool,
 }
 
+/// Whether a shift sits at the end of a PLL's range.
+pub(crate) fn railed(freq_shift_hz: f64, limit_hz: f64) -> bool {
+    freq_shift_hz.is_nan() || freq_shift_hz.abs() >= RAIL_SHARE * limit_hz
+}
+
 impl PllState {
     /// The shift sits at the end of the range: the PLL has lost the
     /// resonance, most likely since the tip touches the surface.
     pub fn railed(&self) -> bool {
-        self.freq_shift_hz.is_nan() || self.freq_shift_hz.abs() >= RAIL_SHARE * self.limit_hz
+        railed(self.freq_shift_hz, self.limit_hz)
     }
 
     pub fn ok(&self) -> bool {

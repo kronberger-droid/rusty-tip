@@ -210,12 +210,13 @@ fn noisy_readings_everywhere_get_one_hardest_pulse_then_the_run_stops() {
 }
 
 #[test]
-fn a_frozen_reading_never_gets_a_pulse() {
+fn without_the_contact_guard_a_frozen_reading_ends_the_run_unpulsed() {
     // A railed PLL, most likely the tip in contact: a pulse now would short
-    // the bias through the tip.
+    // the bias through the tip. `contact_guard.rs` has the guard's side.
     let mock = mock(-100.0, real_noise(0.3)).pll_rail(RAIL_HZ).build();
     let obs = mock.observations();
-    let err = tip_prep(mock).expect_err("a frozen reading ends the run");
+    let err = tip_prep_with(mock, |cfg| cfg.tip_prep.contact_guard.enabled = false)
+        .expect_err("a frozen reading ends the run");
     assert!(obs.lock().pulses.is_empty(), "{:?}", obs.lock().pulses);
     assert!(err.to_string().contains("frozen"), "{err}");
 }
@@ -225,6 +226,7 @@ fn the_unstable_site_count_is_configurable() {
     let mock = mock(-100.0, real_noise(0.3)).pll_rail(RAIL_HZ).build();
     let err = tip_prep_with(mock, |cfg| {
         cfg.tip_prep.signal_stability.max_unstable_sites = 5;
+        cfg.tip_prep.contact_guard.enabled = false;
     })
     .expect_err("a frozen reading ends the run");
     assert!(err.to_string().contains("one of 5 sites"), "{err}");

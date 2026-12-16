@@ -15,6 +15,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - `line_classifier` holds `LineClassifier`, which scores the tip after every scan line and remembers the lines before a dip, and a `ScriptedClassifier` for tests.
     The classifier names its labels and the channels it needs, so it is not tied to the O tip.
   - `SpmController` gains `z_position`, `set_z_position` (refused while the Z-controller is on) and `pll_limit_hz`, with defaults that report them as unsupported.
+- **Contact no longer ends a tip prep run, and is noticed earlier.**
+  A frequency shift within 2 % of the PLL's limit counts as contact, as a frozen one did; a rail that jitters passed the gates before and could pick the hardest pulse.
+  The tip moves to a fresh site, and after three contacts in a row it backs off 10 nm, waits for a frequency shift, fires the hardest pulse there and carries on, at the cost of a cycle.
+  If no shift comes back it withdraws and restarts the PLL's loops; the run ends only if that does not help either.
+  `[tip_prep.contact_guard]` sets the numbers, and `enabled = false` goes back to a frozen reading ending the run.
+  Each contact is logged as `tip_prep/contact`.
+  Tested on the mock only: `PLL.FreqRangeGet` has not been checked to be the limit to either side.
+- **The mock's Z loop opens on a withdraw and on going home**, and `go_z_home` moves the tip by what `set_z_home` set.
 - **A time limit for a whole run.**
   `ShutdownFlag::with_deadline` returns a flag that also stops when the time is up, and shares stop requests with the one it was made from.
   Handed to several routines in turn it bounds them together, where `max_duration_secs` bounds only tip prep.

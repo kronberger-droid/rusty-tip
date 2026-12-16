@@ -241,6 +241,21 @@ read_timeout_secs = 15
 read_retry_count = 3
 
 # =============================================================================
+# CONTACT GUARD
+# =============================================================================
+# A frequency shift at the PLL's limit, or a frozen one, is the tip in contact.
+# No pulse is fired there: the tip moves on, and backs off before it pulses.
+[tip_prep.contact_guard]
+# false: only a frozen reading is noticed, and it ends the run.
+enabled = true
+# Sites in a row in contact before backing off and pulsing.
+max_contacts = 3
+# Distance (nm) off the surface for that pulse.
+back_off_nm = 10.0
+# Time (ms) the PLL gets to lock again off the surface.
+relock_wait_ms = 3000
+
+# =============================================================================
 # PULSE METHOD CONFIGURATION
 # =============================================================================
 # Three pulse methods are available:

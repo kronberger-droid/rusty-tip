@@ -98,6 +98,20 @@ impl AppConfig {
             ));
         }
 
+        let guard = &self.tip_prep.contact_guard;
+        if guard.max_contacts == 0 {
+            return Err(ConfigError::Message(
+                "tip_prep.contact_guard.max_contacts must be at least 1".into(),
+            ));
+        }
+        // Counted away from the surface, so a negative one drives the tip in.
+        if guard.back_off_nm <= 0.0 || !guard.back_off_nm.is_finite() {
+            return Err(ConfigError::Message(format!(
+                "tip_prep.contact_guard.back_off_nm must be positive, not {}",
+                guard.back_off_nm
+            )));
+        }
+
         let tolerance = self.tip_prep.timing.landing_tolerance;
         if tolerance <= 0.0 || !tolerance.is_finite() {
             return Err(ConfigError::Message(format!(
@@ -396,11 +410,10 @@ pub struct SignalStabilityConfig {
     /// Number of retries when a stable read isn't found.
     #[serde(default = "default_read_retry_count")]
     pub read_retry_count: u32,
-    /// Sites in a row tip prep reads at before it stops trusting the next
-    /// one, when every read fails its gates. A frozen reading (a railed PLL,
-    /// likely contact) never gets a pulse and ends the run there; a noisy
-    /// one gets one hardest pulse to shake the tip, and the run ends only
-    /// if the next sites are noisy too.
+    /// Sites tip prep reads at before it stops trusting the next one, when
+    /// every read fails its gates. The hardest pulse then fires once to
+    /// shake the tip, and the run ends only if the next sites are noisy too.
+    /// Sites in contact are counted by the contact guard instead.
     #[serde(default = "default_max_unstable_sites")]
     pub max_unstable_sites: usize,
 }
@@ -418,6 +431,55 @@ impl Default for SignalStabilityConfig {
             read_timeout_secs: default_read_timeout_secs(),
             read_retry_count: default_read_retry_count(),
             max_unstable_sites: default_max_unstable_sites(),
+        }
+    }
+}
+
+fn default_contact_guard_enabled() -> bool {
+    true
+}
+
+fn default_max_contacts() -> usize {
+    3
+}
+
+fn default_back_off_nm() -> f64 {
+    10.0
+}
+
+fn default_relock_wait_ms() -> u64 {
+    3000
+}
+
+/// What tip prep does about contact: a frequency shift at the PLL's limit,
+/// or a frozen one. No pulse is fired while the tip is in contact.
+#[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
+pub struct ContactGuardConfig {
+    /// Move on from contact, and back off before pulsing. Off, only a frozen
+    /// reading is noticed, and it ends the run.
+    #[serde(default = "default_contact_guard_enabled")]
+    pub enabled: bool,
+    /// Sites in a row in contact before the tip backs off and pulses.
+    #[serde(default = "default_max_contacts")]
+    pub max_contacts: usize,
+    /// How far (nm) the tip backs off the surface for that pulse.
+    #[serde(default = "default_back_off_nm")]
+    #[schemars(extend("x-unit" = "nm"))]
+    pub back_off_nm: f64,
+    /// Time (ms) the PLL gets to lock again when the shift is no better off
+    /// the surface.
+    #[serde(default = "default_relock_wait_ms")]
+    #[schemars(extend("x-unit" = "ms"))]
+    pub relock_wait_ms: u64,
+}
+
+impl Default for ContactGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_contact_guard_enabled(),
+            max_contacts: default_max_contacts(),
+            back_off_nm: default_back_off_nm(),
+            relock_wait_ms: default_relock_wait_ms(),
         }
     }
 }
@@ -459,6 +521,9 @@ pub struct TipPrepConfig {
     /// Signal-read stability thresholds (frequency-shift noise/drift gates)
     #[serde(default)]
     pub signal_stability: SignalStabilityConfig,
+    /// What to do when the tip is in contact
+    #[serde(default)]
+    pub contact_guard: ContactGuardConfig,
 }
 
 impl Default for NanonisConfig {
@@ -514,6 +579,7 @@ impl Default for TipPrepConfig {
             z_controller_preset: None,
             timing: TimingConfig::default(),
             signal_stability: SignalStabilityConfig::default(),
+            contact_guard: ContactGuardConfig::default(),
         }
     }
 }
