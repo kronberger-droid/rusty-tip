@@ -597,3 +597,24 @@ fn a_pll_that_is_on_is_less_than_one_that_is_ok() {
         assert_eq!(missing(&mut controller, &both), both);
     }
 }
+
+#[test]
+fn a_tip_that_touched_the_surface_is_not_known_to_be_sharp() {
+    let look: [fn(&mut GuardedController); 2] = [
+        |c| assert_eq!(c.check_contact().unwrap(), Contact::Suspected),
+        |c| c.report_contact(true),
+    ];
+    for look in look {
+        let mut controller = freq_shift_says(mock(-100.0));
+        controller.set_tip(TipCondition::Sharp);
+        look(&mut controller);
+        // Coming free again does not make it sharp.
+        controller.report_contact(false);
+        assert_eq!(controller.state().tip, None);
+    }
+
+    let mut controller = freq_shift_says(mock(-1.0));
+    controller.set_tip(TipCondition::Sharp);
+    controller.check_contact().unwrap();
+    assert_eq!(controller.state().tip, Some(TipCondition::Sharp));
+}

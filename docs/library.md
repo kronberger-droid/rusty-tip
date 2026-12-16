@@ -93,7 +93,7 @@ Three optional methods on `Routine` say what the harness should do around `run`:
 - **`requires()`** lists what has to hold before the run, as `Requirement`s: the Z loop on, the PLL on, a tip known to be sharp.
   It is checked before anything is touched; what is not known counts as missing, and the run ends with `SpmError::NotReady`, which names what was.
   The default needs nothing.
-  `TipPrep` needs both loops of the PLL on, and on success leaves the tip known to be sharp, until a pulse or a dip changes it.
+  `TipPrep` needs both loops of the PLL on, and on success leaves the tip known to be sharp, until a pulse, a dip or contact with the surface.
 - **`run_setup()`** returns a `RunSetup`: the Z home mode and position to set, and the safe-tip threshold to apply, optionally with safe-tip switched off for the run.
   Whatever safe-tip was before is put back on exit, however the run ends, and every step is in the event log.
   The default sets a relative 50 nm home, since every calibrated approach homes the tip and absolute mode would drive Z to a coordinate instead of backing off, and leaves safe-tip as the operator set it.

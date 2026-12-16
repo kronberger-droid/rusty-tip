@@ -258,6 +258,14 @@ impl MachineState {
         self.moved(engagement);
     }
 
+    /// Touching the surface leaves an apex nobody can vouch for.
+    pub(crate) fn saw_contact(&mut self, contact: Contact) {
+        self.contact = contact;
+        if contact == Contact::Suspected {
+            self.tip = None;
+        }
+    }
+
     pub(crate) fn contact_is_stale(&mut self) {
         if self.contact == Contact::Clear {
             self.contact = Contact::Unknown;

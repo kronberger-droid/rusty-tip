@@ -274,7 +274,7 @@ impl GuardedController {
     }
 
     /// Say what is known about the apex. It holds until something is done
-    /// to the tip.
+    /// to the tip, or it touches the surface.
     pub fn set_tip(&mut self, tip: TipCondition) {
         self.state.tip = Some(tip);
     }
@@ -289,11 +289,11 @@ impl GuardedController {
 
     /// Say what a reading of one's own tells about contact.
     pub fn report_contact(&mut self, in_contact: bool) {
-        self.state.contact = if in_contact {
+        self.state.saw_contact(if in_contact {
             Contact::Suspected
         } else {
             Contact::Clear
-        };
+        });
     }
 
     fn no_contact_reading(&self) -> Contact {
@@ -313,11 +313,11 @@ impl GuardedController {
             return Ok(self.state.contact);
         };
         let found = check.in_contact(&mut *self.inner);
-        self.state.contact = match &found {
+        self.state.saw_contact(match &found {
             Ok(true) => Contact::Suspected,
             Ok(false) => Contact::Clear,
             Err(_) => Contact::Unknown,
-        };
+        });
         match found {
             Err(e) if e.is_connection_error() => return Err(e),
             Err(e) => log::warn!("Contact check '{}' cannot tell: {e}", check.name()),

@@ -35,7 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A routine says what it needs, and does not start without it.**
   `Routine::requires` lists `Requirement`s, checked before anything is touched; `SpmError::NotReady` names what was missing.
   Tip prep needs both loops of the PLL on, measuring or compensating drift needs the Z loop on.
-  A completed tip prep leaves the tip known to be sharp for the next routine of the same job.
+  A completed tip prep leaves the tip known to be sharp for the next routine of the same job, unless it touches the surface.
 - `Limits` has `min_bias_v` and `max_dip_m`, and `serve` reports the limits of the config it was started with.
 - `SpmController` gains `controller_enabled`, which asks Nanonis for a loop's on/off state alone instead of all its parameters.
 - **Breaking (library):** `run_routine`, `Rt::new` and `JobCx::controller` take a `GuardedController`.
