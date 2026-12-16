@@ -8,7 +8,9 @@ use crate::controller_types::BiasSweepPolarity;
 use crate::controllers::{ApplyPreset, ControllerId, PresetStore, TomlPresetStore};
 use crate::event::{Event, EventBus};
 use crate::guarded::{GuardedController, ShiftJudge, unless_in_contact};
-use crate::machine_state::{Command, PLL_LOOPS, Requirement, TipCondition, require_pll_loops};
+use crate::machine_state::{
+    Command, Contact, PLL_LOOPS, Requirement, TipCondition, require_pll_loops,
+};
 use crate::routine::{
     Cycles, ExitPolicy, LandingGate, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
     StableReadSpec, ZHome, run_routine,
@@ -263,7 +265,7 @@ impl<'a> TipPrep<'a> {
                 .read_stable(self.freq_shift, &self.read_spec)?;
 
             // Before the gates: a rail that jitters a little passes them.
-            if guarded && self.in_contact(rt, &read) {
+            if guarded && self.in_contact(rt, &read)? {
                 contacts += 1;
                 log::warn!(
                     "Tip in contact at {contacts} site(s) in a row: frequency shift {:.3} Hz{}",
@@ -328,9 +330,19 @@ impl<'a> TipPrep<'a> {
         }
     }
 
-    fn in_contact(&self, rt: &mut Rt, read: &StableRead) -> bool {
-        self.judge
-            .in_contact(rt.controller(), read.value, read.frozen)
+    /// Whether the tip is in contact, by the shift just read or by the
+    /// machine's own check, which may go by another signal. One that cannot
+    /// tell leaves it to the shift: the pulse is refused then anyway.
+    fn in_contact(&self, rt: &mut Rt, read: &StableRead) -> Result<bool, SpmError> {
+        let controller = rt.controller();
+        if self.judge.in_contact(controller, read.value, read.frozen) {
+            return Ok(true);
+        }
+        let found = controller.check_contact()? == Contact::Suspected;
+        if found {
+            log::warn!("The contact check sees contact, though the frequency shift does not");
+        }
+        Ok(found)
     }
 
     /// Get out of contact, and pulse if the tip is near enough to the
@@ -366,17 +378,10 @@ impl<'a> TipPrep<'a> {
         )?;
         let wait_ms = guard.relock_wait_ms;
         if self.shift_is_back(rt, 0)? || self.shift_is_back(rt, wait_ms)? {
-            return match self.fire_max_pulse(rt, "contact")? {
-                Some(volts) => Ok(Some(volts)),
-                None => Err(SpmError::Workflow(format!(
-                    "the contact check still sees contact {} nm off the surface, though the \
-                     frequency shift is back; look at safety.contact_check before running again",
-                    guard.back_off_nm
-                ))),
-            };
+            return self.fire_max_pulse(rt, "contact");
         }
 
-        log::warn!("No frequency shift off the surface either; withdrawing");
+        log::warn!("Still in contact off the surface, going by the readings; withdrawing");
         rt.z()?.withdraw()?;
         if self.shift_is_back(rt, wait_ms)? {
             return Ok(None);
@@ -393,15 +398,16 @@ impl<'a> TipPrep<'a> {
             }
         }
         Err(SpmError::Workflow(
-            "the frequency shift stays at the PLL's limit or frozen with the tip withdrawn, so \
-             this is not contact but the PLL or the sensor; check them before running again"
+            "the readings say contact with the tip withdrawn too, so this is not contact but the \
+             PLL, the sensor or the setting of safety.contact_check; check them before running \
+             again"
                 .into(),
         ))
     }
 
-    /// Whether the PLL follows the tip again after `wait_ms`, read off the
-    /// surface. One batch: a noisy shift is back too, so there is nothing
-    /// to retry for.
+    /// Whether the PLL follows the tip again after `wait_ms` and nothing else
+    /// says contact, read off the surface. One batch: a noisy shift is back
+    /// too, so there is nothing to retry for.
     fn shift_is_back(&self, rt: &mut Rt, wait_ms: u64) -> Result<bool, SpmError> {
         rt.settle(wait_ms)?;
         let one_batch = StableReadSpec {
@@ -409,7 +415,7 @@ impl<'a> TipPrep<'a> {
             ..self.read_spec.clone()
         };
         let read = rt.signals()?.read_stable(self.freq_shift, &one_batch)?;
-        Ok(!self.in_contact(rt, &read))
+        Ok(!self.in_contact(rt, &read)?)
     }
 
     /// Have the rules look at what the run is bound to do later, so a config
@@ -975,7 +981,6 @@ impl Routine for TipPrep<'_> {
         // Matches V1 ordering: minimize time at pulsed position to avoid
         // unintended tip changes from continued surface interaction.
         let mut last_cycle = 0;
-        let mut refused_in_a_row = 0;
         loop {
             // A config sent while running lands here, between cycles and
             // before the budgets are checked, so a lowered limit holds.
@@ -993,26 +998,11 @@ impl Routine for TipPrep<'_> {
                 );
             }
 
-            let pulsed = match site {
+            let fired = match site {
+                // Not fired if the tip has touched since the reading. It
+                // moves on then, and the next reading says what to do.
                 Reading::Shift(_) => self.fire_pulse(rt)?,
-                Reading::Contact(_) => None,
-            };
-            let max_contacts = self.config.tip_prep.contact_guard.max_contacts;
-            let fired = match (pulsed, site) {
-                // Refused for contact, the tip moves on as it does after a
-                // reading that says so, and backs off just the same.
-                (None, Reading::Shift(_)) if refused_in_a_row + 1 < max_contacts => {
-                    refused_in_a_row += 1;
-                    None
-                }
-                (None, _) => {
-                    refused_in_a_row = 0;
-                    self.recover(rt)?
-                }
-                (fired, _) => {
-                    refused_in_a_row = 0;
-                    fired
-                }
+                Reading::Contact(_) => self.recover(rt)?,
             };
             if fired.is_some() {
                 rt.settle(timing.post_pulse_settle_ms)?;
