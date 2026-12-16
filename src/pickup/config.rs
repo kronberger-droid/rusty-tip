@@ -46,6 +46,11 @@ pub struct PickupConfig {
     /// Mean frequency shift of a scan, lowest and highest, for a tip that
     /// survived. Wide on purpose.
     pub freq_shift_bounds: [f64; 2],
+    /// Length of the close-up along the rows. Its width is that of the band
+    /// and a margin to either side.
+    pub close_up_height_m: f64,
+    /// Bare surface to either side of the band in the close-up.
+    pub close_up_margin_m: f64,
     /// Time limit for the run. Unset, there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_duration_secs: Option<u64>,
@@ -70,6 +75,8 @@ impl Default for PickupConfig {
             settle_ms: 500,
             min_change_hz: 0.2,
             freq_shift_bounds: [-5.0, -0.3],
+            close_up_height_m: 6e-9,
+            close_up_margin_m: 2e-9,
             max_duration_secs: None,
         }
     }
@@ -83,6 +90,7 @@ impl PickupConfig {
             ("first_depth_m", self.first_depth_m),
             ("deeper_by_m", self.deeper_by_m),
             ("min_change_hz", self.min_change_hz),
+            ("close_up_height_m", self.close_up_height_m),
         ] {
             if !value.is_finite() || value <= 0.0 {
                 return Err(format!("pickup.{name} has to be positive, not {value}"));
@@ -92,6 +100,7 @@ impl PickupConfig {
         for (name, value) in [
             ("retract_m", self.retract_m),
             ("step_along_m", self.step_along_m),
+            ("close_up_margin_m", self.close_up_margin_m),
         ] {
             if !value.is_finite() || value < 0.0 {
                 return Err(format!("pickup.{name} has to be 0 or more, not {value}"));

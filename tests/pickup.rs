@@ -17,7 +17,8 @@ use rusty_tip::mock_controller::{
     DipOdds, DipRules, MockController, MockObservations, SurfaceScenario,
 };
 use rusty_tip::pickup::{
-    DipEvent, EndEvent, Pickup, PickupConfig, PickupEnd, PickupSignals, State, StateEvent,
+    CloseUpEvent, DipEvent, EndEvent, Pickup, PickupConfig, PickupEnd, PickupSignals, State,
+    StateEvent,
 };
 use rusty_tip::routine::{Outcome, run_routine};
 use rusty_tip::shutdown::ShutdownFlag;
@@ -129,6 +130,11 @@ fn a_dip_that_picks_up_is_checked_and_passes() {
         assert_eq!(depths_pm(&run.obs), [400]);
         assert!(run.obs.dips[0].in_band);
         assert_eq!(run.obs.tip, Some(TipCondition::Oxygen));
+        // On the band, 16 of 64 pixels wide, and off the mark in its middle.
+        let close_up = &run.log.custom::<CloseUpEvent>()[0];
+        assert!((close_up.width_m - 9e-9).abs() < 1e-14, "{close_up:?}");
+        assert!(close_up.x_m.abs() < 1e-14 && close_up.angle_deg == 0.0);
+        assert!((close_up.y_m - run.obs.dips[0].position.y).abs() >= 4e-9);
     }
 }
 

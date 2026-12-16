@@ -4,12 +4,14 @@ use super::cuox_rows::CuoxRowDetector;
 use super::{Analyzer, AnalyzerInput};
 use crate::spm_error::SpmError;
 
-/// A band of CuOx rows: both ends of its middle line, as column and row of
-/// the image, top left first.
+/// A band of CuOx rows, in pixels of the image.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Band {
+    /// Both ends of its middle line, as column and row, top left first.
     pub from: (f64, f64),
     pub to: (f64, f64),
+    /// From edge to edge, square to the middle line.
+    pub width: f64,
 }
 
 /// Finds bands in a topography.
@@ -41,6 +43,7 @@ impl RowFinder for CuoxRowDetector {
                 Some(Band {
                     from: end("start")?,
                     to: end("end")?,
+                    width: band["width_px"].as_f64()?,
                 })
             })
             .collect())

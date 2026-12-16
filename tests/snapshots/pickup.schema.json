@@ -193,6 +193,47 @@
       }
     },
     {
+      "kind": "pickup/close_up",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Where the close-up of the tip belongs: on a band of the check scan, clear\nof the dips. The close-up itself is not taken yet. Missing when there is\nno room for it.",
+        "properties": {
+          "angle_deg": {
+            "description": "Clockwise.",
+            "format": "double",
+            "type": "number"
+          },
+          "height_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "width_m": {
+            "description": "Across the rows and along them, in metres.",
+            "format": "double",
+            "type": "number"
+          },
+          "x_m": {
+            "description": "Center of the frame, in metres.",
+            "format": "double",
+            "type": "number"
+          },
+          "y_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x_m",
+          "y_m",
+          "width_m",
+          "height_m",
+          "angle_deg"
+        ],
+        "title": "CloseUpEvent",
+        "type": "object"
+      }
+    },
+    {
       "kind": "pickup/end",
       "schema": {
         "$defs": {

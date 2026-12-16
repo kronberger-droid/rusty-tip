@@ -24,7 +24,10 @@ The routine goes on when there is no contact, the dip changed the frequency shif
 One in five tips rejected for another reason than contact still gets its close-up, so the set has bad examples.
 
 **Close-up.**
-The loop is off, and the tip moves nearer every few lines until the frequency shift reaches a limit.
+The frame is laid onto a band of the scan after the dip, clear of the marks of the dips: lines across the rows, a fixed height along them, and as wide as the band and 2 nm of bare Cu to either side.
+That much is built, and the pickup logs the frame.
+The loop is off, and the tip moves nearer every few lines until the rows turn brighter than the gaps between them by a threshold from the config.
+A largest approach and a limit on the frequency shift of the bare Cu end it as well, since a Cu tip may never get there.
 Every line is stored with its height.
 A multi-pass version with a fixed offset may follow.
 

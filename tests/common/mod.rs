@@ -88,6 +88,7 @@ pub fn middle(pixels: u16) -> Box<Fixed> {
     Box::new(Fixed(vec![Band {
         from: (pixels / 2.0, 0.0),
         to: (pixels / 2.0, pixels),
+        width: pixels / 4.0,
     }]))
 }
 
