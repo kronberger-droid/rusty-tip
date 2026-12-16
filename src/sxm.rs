@@ -20,6 +20,8 @@ use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
+use ndarray::Array2;
+
 use nanonis_rs::Position;
 use nanonis_rs::scan::ScanFrame;
 
@@ -59,6 +61,14 @@ impl SxmFile {
             "OFF" => Some(false),
             _ => None,
         }
+    }
+}
+
+impl SxmChannel {
+    /// The trace as an array, row 0 at the top and column 0 on the left.
+    pub fn forward_array(&self) -> Array2<f32> {
+        let width = self.forward.first().map_or(0, Vec::len);
+        Array2::from_shape_fn((self.forward.len(), width), |(r, c)| self.forward[r][c])
     }
 }
 
