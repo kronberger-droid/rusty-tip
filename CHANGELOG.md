@@ -30,6 +30,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   Cu and O tips overlap by default, as on real frames; `Contrast::Clear` separates them for tests of a routine.
   `MockObservations` records what the tip really was, for every line.
   Without `surface` a frame is the tilted plane it was.
+- **Dips change the tip of the mock.**
+  Over a surface the Tip Shaper, or `set_z_position`, can pick up an O atom, lose it or damage the tip, with chances that depend on depth (`DipRules`), and leaves a pit.
+  The frequency shift rails while the tip is in contact, and a damaged tip can stay there until it backs off.
+  `MockObservations::dips` records every dip.
+  With `conditioned_by_pulses` the tip model decides when pulses have made the tip sharp.
+- **`MockControllerBuilder::z_toward_surface`** makes the mock count Z as the lab does, so that a wrong sign shows in a test.
 - **`line_reader`** hands out the lines of a running scan, as a `LineClassifier` takes them.
   Not tried on an instrument yet.
 

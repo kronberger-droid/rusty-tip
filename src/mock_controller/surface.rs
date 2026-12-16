@@ -14,8 +14,10 @@
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 
+use nanonis_rs::Position;
 use nanonis_rs::scan::{ScanFrame, ScanLineEnd, ScanLineMovement};
 
+use super::dip::{DipRules, MockDip};
 use super::{MockObservations, Rng};
 use crate::machine_state::TipCondition;
 use crate::signal_registry::SignalIndex;
@@ -29,6 +31,13 @@ const ALONG_PERIOD_M: f64 = 0.36e-9;
 const EDGE_M: f64 = 0.25e-9;
 /// How far the retrace sits above the trace.
 pub(super) const RETRACE_OFFSET_M: f64 = 1e-12;
+
+/// Over which the frequency shift grows by a factor of e toward the surface.
+const FREQ_SHIFT_DECAY_M: f64 = 0.3e-9;
+/// How far a tip that stays in contact has to back off to come free.
+const RELEASE_M: f64 = 1e-9;
+/// Radius of the pit a dip leaves.
+const PIT_RADIUS_M: f64 = 0.5e-9;
 
 /// The sample. Fixed in space, so moving the scan frame moves the view.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,18 +70,23 @@ impl Default for CuOxSurface {
 }
 
 impl CuOxSurface {
-    /// The height `look` sees at a place on the sample, without tilt or
-    /// noise: 0 on the bare Cu, negative in a band.
-    fn height(&self, look: &TipLook, x: f64, y: f64) -> f64 {
+    /// A place as seen from the nearest band: how far across it from its
+    /// first trough, how far along it, and how far outside, negative within.
+    fn locate(&self, x: f64, y: f64) -> (f64, f64, f64) {
         let (sin, cos) = self.rows_angle_deg.to_radians().sin_cos();
-        let along = x * cos + y * sin;
         let across = x * sin - y * cos;
         // Distance from the middle of the nearest band.
         let off = across - (across / self.band_period_m).round() * self.band_period_m;
         // A band begins and ends in a trough.
         let width = self.rows_per_band as f64 * ROW_SPACING_M;
         let into = off + width / 2.0;
-        let outside = (-into).max(into - width);
+        (into, x * cos + y * sin, (-into).max(into - width))
+    }
+
+    /// The height `look` sees at a place on the sample, without tilt or
+    /// noise: 0 on the bare Cu, negative in a band.
+    fn height(&self, look: &TipLook, x: f64, y: f64) -> f64 {
+        let (into, along, outside) = self.locate(x, y);
         if outside >= EDGE_M {
             return 0.0;
         }
@@ -144,6 +158,10 @@ pub struct SurfaceScenario {
     /// Tip changes during scans: scan, line and what the tip is from there
     /// on. See [`tip_change`](Self::tip_change).
     pub tip_changes: Vec<(usize, usize, TipCondition)>,
+    /// What a dip does to the tip.
+    pub dips: DipRules,
+    /// See [`conditioned_by_pulses`](Self::conditioned_by_pulses).
+    pub sharp_hz: Option<(f64, f64)>,
 }
 
 impl Default for SurfaceScenario {
@@ -153,6 +171,8 @@ impl Default for SurfaceScenario {
             tip: TipCondition::Sharp,
             contrast: Contrast::default(),
             tip_changes: Vec::new(),
+            dips: DipRules::default(),
+            sharp_hz: None,
         }
     }
 }
@@ -174,6 +194,21 @@ impl SurfaceScenario {
     /// change too: another tip of its kind, with another look.
     pub fn tip_change(mut self, scan: usize, line: usize, to: TipCondition) -> Self {
         self.tip_changes.push((scan, line, to));
+        self
+    }
+
+    pub fn dips(mut self, dips: DipRules) -> Self {
+        self.dips = dips;
+        self
+    }
+
+    /// Let the [tip model](super::MockControllerBuilder::freq_shift) make the
+    /// tip: from the start and after every pulse the frequency shift is the
+    /// model's, and the tip is clean while that lies within `sharp_hz` and
+    /// damaged otherwise. A dip that changes the tip takes over until the next
+    /// pulse. Without this pulses leave the tip alone.
+    pub fn conditioned_by_pulses(mut self, sharp_hz: (f64, f64)) -> Self {
+        self.sharp_hz = Some(sharp_hz);
         self
     }
 }
@@ -235,6 +270,18 @@ pub(super) struct SurfaceSignals {
     pub freq_shift: SignalIndex,
     /// What every other signal reads.
     pub other: f64,
+    /// `1.0` where Z grows away from the surface, `-1.0` toward it.
+    pub z_sign: f64,
+}
+
+/// Where the tip is and what the machine makes of it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Instrument {
+    /// How far past the height the loop held, negative away from the surface.
+    pub depth_m: f64,
+    pub position: Position,
+    pub pll_limit_hz: f64,
+    pub current_a: f64,
 }
 
 /// The surface and the scan over it. The tip is in the [`MockObservations`]
@@ -245,7 +292,23 @@ pub(super) struct SurfaceSim {
     signals: SurfaceSignals,
     scan: Option<Scan>,
     scans_started: usize,
+    /// For the pixels.
     rng: Rng,
+    /// For the tip, apart so that the size of a scan does not decide the next
+    /// dip.
+    dice: Rng,
+    /// Whether the tip model says what the tip is.
+    pub from_pulses: bool,
+    /// Pulses the tip model has been asked about.
+    pulses_seen: Option<usize>,
+    /// The deepest point of a touch under way.
+    deepest_m: Option<f64>,
+    /// In contact although the tip has retracted.
+    stays_railed: bool,
+    /// Where dips hit, and how deep the pits are.
+    pits: Vec<(Position, f64)>,
+    /// What coarse steps have moved the sample by.
+    moved: (f64, f64),
 }
 
 impl SurfaceSim {
@@ -257,11 +320,18 @@ impl SurfaceSim {
     ) -> Self {
         let tip = scenario.tip;
         let mut sim = Self {
+            from_pulses: scenario.sharp_hz.is_some(),
             scenario,
             signals,
             scan: None,
             scans_started: 0,
             rng: Rng::new(seed),
+            dice: Rng::new(seed ^ 0xD1CE_D1CE),
+            pulses_seen: None,
+            deepest_m: None,
+            stays_railed: false,
+            pits: Vec::new(),
+            moved: (0.0, 0.0),
         };
         sim.change_tip(tip, obs);
         sim
@@ -269,7 +339,125 @@ impl SurfaceSim {
 
     fn change_tip(&mut self, to: TipCondition, obs: &mut MockObservations) {
         obs.tip = Some(to);
-        obs.tip_look = Some(TipLook::draw(to, self.scenario.contrast, &mut self.rng));
+        obs.tip_look = Some(TipLook::draw(to, self.scenario.contrast, &mut self.dice));
+    }
+
+    /// Whether the tip model has to be asked before the tip is known.
+    pub fn asks_for_pulses(&self, obs: &MockObservations) -> bool {
+        self.from_pulses && self.pulses_seen != Some(obs.pulses.len())
+    }
+
+    /// A pulse hands the tip back to the tip model, if it is to have it.
+    pub fn pulsed(&mut self) {
+        self.from_pulses = self.scenario.sharp_hz.is_some();
+    }
+
+    /// The tip model says this is the shift of the tip there is.
+    pub fn condition(&mut self, freq_shift_hz: f64, obs: &mut MockObservations) {
+        self.pulses_seen = Some(obs.pulses.len());
+        let Some((low, high)) = self.scenario.sharp_hz else {
+            return;
+        };
+        let to = if (low..=high).contains(&freq_shift_hz) {
+            TipCondition::Sharp
+        } else {
+            TipCondition::Damaged
+        };
+        if obs.tip != Some(to) {
+            self.change_tip(to, obs);
+        }
+        if let Some(look) = &mut obs.tip_look {
+            look.freq_shift_hz = freq_shift_hz;
+        }
+    }
+
+    /// Follow the tip to where it is now: into the surface, or back out of
+    /// it, which is when a touch is decided.
+    pub fn follow(&mut self, at: Instrument, obs: &mut MockObservations) {
+        if at.depth_m >= self.scenario.dips.contact_depth_m {
+            self.deepest_m = Some(self.deepest_m.unwrap_or(0.0).max(at.depth_m));
+        } else if let Some(deepest) = self.deepest_m.take() {
+            self.dipped(deepest, at.position, obs);
+        }
+        if at.depth_m <= -RELEASE_M {
+            self.stays_railed = false;
+        }
+    }
+
+    pub fn contact_depth_m(&self) -> f64 {
+        self.scenario.dips.contact_depth_m
+    }
+
+    /// Record a dip to `depth_m` and let it act, if it got to the surface.
+    pub fn dipped(&mut self, depth_m: f64, position: Position, obs: &mut MockObservations) {
+        let Some(before) = obs.tip else {
+            return;
+        };
+        let touched = depth_m >= self.scenario.dips.contact_depth_m;
+        let (x, y) = self.on_sample(position.x, position.y);
+        let in_band = self.scenario.surface.locate(x, y).2 <= 0.0
+            && self
+                .pits
+                .iter()
+                .all(|(pit, _)| distance(pit, x, y) > PIT_RADIUS_M);
+        let mut outcome = None;
+        if touched {
+            let dice = [self.dice.uniform(), self.dice.uniform()];
+            outcome = self.scenario.dips.outcome(before, in_band, depth_m, dice);
+            let stays = self.dice.uniform() < self.scenario.dips.stays_railed;
+            if let Some(to) = outcome {
+                self.change_tip(to, obs);
+                self.from_pulses = false;
+                self.stays_railed = stays && to == TipCondition::Damaged;
+            }
+            let pit_m = 30e-12 + 0.2 * (depth_m - self.scenario.dips.contact_depth_m);
+            self.pits.push((Position { x, y }, pit_m));
+        }
+        obs.dips.push(MockDip {
+            position,
+            depth_m,
+            touched,
+            in_band,
+            before,
+            after: outcome.unwrap_or(before),
+            changed: outcome.is_some(),
+        });
+    }
+
+    /// Coarse steps sideways bring another part of the sample under the tip,
+    /// with the bands elsewhere and no pits.
+    pub fn new_area(&mut self) {
+        let period = self.scenario.surface.band_period_m;
+        self.moved.0 += period * self.dice.uniform();
+        self.moved.1 += period * self.dice.uniform();
+        self.pits.clear();
+    }
+
+    /// A place under the scanner, on the sample.
+    fn on_sample(&self, x: f64, y: f64) -> (f64, f64) {
+        (x + self.moved.0, y + self.moved.1)
+    }
+
+    /// The frequency shift with the tip where it is, without noise. At the
+    /// limit exactly when it is in contact.
+    pub fn freq_shift_hz(&self, at: Instrument, obs: &MockObservations) -> f64 {
+        if self.stays_railed || at.depth_m >= self.scenario.dips.contact_depth_m {
+            return at.pll_limit_hz;
+        }
+        let own = obs.tip_look.map_or(0.0, |look| look.freq_shift_hz);
+        (own * (at.depth_m / FREQ_SHIFT_DECAY_M).exp()).clamp(-at.pll_limit_hz, at.pll_limit_hz)
+    }
+
+    /// What `look` sees at a place under the scanner, pits included.
+    fn height(&self, look: &TipLook, x: f64, y: f64) -> f64 {
+        let (x, y) = self.on_sample(x, y);
+        let surface = &self.scenario.surface;
+        self.pits
+            .iter()
+            .fold(surface.height(look, x, y), |height, (pit, pit_m)| {
+                let gone = (-(distance(pit, x, y) / PIT_RADIUS_M).powi(2)).exp();
+                height * (1.0 - gone) - gone * (surface.trough_depth_m + pit_m)
+            })
     }
 
     /// Begin a scan with the buffer in the observations.
@@ -293,7 +481,7 @@ impl SurfaceSim {
 
     /// Finish one line in one direction, and the scan with the last of them.
     /// `None` without a scan to go on with.
-    pub fn next_line(&mut self, obs: &mut MockObservations) -> Option<ScanLineEnd> {
+    pub fn next_line(&mut self, at: Instrument, obs: &mut MockObservations) -> Option<ScanLineEnd> {
         let mut scan = self.scan.take_if(|scan| !scan.finished())?;
         let (line, forward) = (scan.ends / 2, scan.ends.is_multiple_of(2));
         if forward {
@@ -301,12 +489,14 @@ impl SurfaceSim {
                 let (in_scan, at, to) = self.scenario.tip_changes[i];
                 if (in_scan, at) == (scan.number, line) {
                     self.change_tip(to, obs);
+                    self.from_pulses = false;
                 }
             }
             obs.scanned_tips.extend(obs.tip);
         }
         if let Some(look) = obs.tip_look {
-            self.draw_line(&mut scan, line, forward, &look, obs.z_setpoint);
+            let shift = self.freq_shift_hz(at, obs);
+            self.draw_line(&mut scan, line, forward, &look, shift, at);
         }
         scan.ends += 1;
         obs.scan_running = !scan.finished();
@@ -329,7 +519,8 @@ impl SurfaceSim {
         line: usize,
         forward: bool,
         look: &TipLook,
-        current_a: f64,
+        freq_shift_hz: f64,
+        at: Instrument,
     ) {
         // Rows are in the order of the image, top first, so a scan going up
         // fills them from the last. Untested on an instrument.
@@ -340,7 +531,14 @@ impl SurfaceSim {
         let (sin, cos) = f64::from(-frame.angle_deg).to_radians().sin_cos();
         let down = (0.5 - (row as f64 + 0.5) / lines as f64) * f64::from(frame.height_m);
 
-        let (surface, signals) = (&self.scenario.surface, self.signals);
+        let signals = self.signals;
+        let CuOxSurface {
+            tilt,
+            noise_m,
+            trough_depth_m,
+            ..
+        } = self.scenario.surface;
+        let railed = freq_shift_hz.abs() >= at.pll_limit_hz;
         let jump = self.rng.normal() * look.line_jumps_m;
         let offset = if forward {
             jump
@@ -351,17 +549,19 @@ impl SurfaceSim {
             let right = ((column as f64 + 0.5) / width as f64 - 0.5) * f64::from(frame.width_m);
             let x = frame.center.x + right * cos - down * sin;
             let y = frame.center.y + right * sin + down * cos;
-            let height = surface.height(look, x, y);
-            let z = height + surface.tilt.0 * x + surface.tilt.1 * y + offset;
+            let height = self.height(look, x, y);
+            let z = height + tilt.0 * x + tilt.1 * y + offset;
             for channel in &scan.buffer.channels {
                 let value = if *channel == signals.z {
-                    z + self.rng.normal() * surface.noise_m
+                    signals.z_sign * (z + self.rng.normal() * noise_m)
+                } else if *channel == signals.freq_shift && railed {
+                    freq_shift_hz
                 } else if *channel == signals.freq_shift {
                     // A weak imprint of the rows, around the tip's own shift.
-                    let imprint = 1.0 - 0.05 * height / surface.trough_depth_m;
-                    look.freq_shift_hz * imprint + self.rng.normal() * 0.02
+                    let imprint = 1.0 - 0.05 * height / trough_depth_m;
+                    freq_shift_hz * imprint + self.rng.normal() * 0.02
                 } else if *channel == signals.current {
-                    current_a * (1.0 + 0.02 * self.rng.normal())
+                    at.current_a * (1.0 + 0.02 * self.rng.normal())
                 } else {
                     signals.other
                 };
@@ -388,4 +588,8 @@ impl SurfaceSim {
                 .then(|| (nothing_scanned(buffer), false)),
         }
     }
+}
+
+fn distance(from: &Position, x: f64, y: f64) -> f64 {
+    (from.x - x).hypot(from.y - y)
 }
