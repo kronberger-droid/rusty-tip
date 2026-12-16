@@ -40,8 +40,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `SpmController` gains `controller_enabled`, which asks Nanonis for a loop's on/off state alone instead of all its parameters.
 - **Breaking (library):** `run_routine`, `Rt::new` and `JobCx::controller` take a `GuardedController`.
   Wrap yours with `GuardedController::new(Box::new(controller))`; a job or routine that calls the controller directly has to import `SpmController`.
-- **Breaking (library):** `PllState` holds its shift and limit as `Option`s, so that whether the PLL is on is known without them.
-- **Breaking (library):** `MachineState::refresh` takes the frequency-shift signal as an `Option`, for a machine without a PLL, and `Engagement` has two new variants, `Approaching` and `Homed`.
+- **Breaking (library):** `MachineState::pll` is now `pll_on`, and `PllState` and `Requirement::PllOk` are gone; a routine that also needs the frequency shift off the limit asks for `PllOn` and `NoContact`.
+- **Breaking (library):** `MachineState::refresh` takes only the controller, and `Engagement` has two new variants, `Approaching` and `Homed`.
 - **Breaking (library):** `SpmError` has two new variants, `Refused` and `NotReady`.
 - **The mock can show the tip in its scans.**
   `MockControllerBuilder::surface` puts a Cu(110) surface with CuOx bands under the tip, and the scan advances by a line with every `scan_wait_end_of_line`.

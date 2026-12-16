@@ -567,35 +567,34 @@ fn a_tip_is_sharp_until_something_is_done_to_it() {
     assert_eq!(missing(&mut controller, &needs), needs);
 }
 
+/// Tip prep can work its way out of contact, but not switch on a PLL that
+/// somebody switched off.
 #[test]
-fn the_pll_and_contact_are_read_when_they_are_asked_for() {
-    let needs = [Requirement::PllOk, Requirement::NoContact];
+fn a_pll_that_is_on_may_still_be_in_contact() {
+    let needs = [Requirement::PllOn, Requirement::NoContact];
     let mut controller = freq_shift_says(mock(-1.0));
-    assert_eq!(missing(&mut controller, &needs), [Requirement::PllOk]);
-    controller.set_freq_shift(Some(FREQ_SHIFT));
     assert_eq!(missing(&mut controller, &needs), []);
 
     let mut controller = freq_shift_says(mock(-100.0));
-    controller.set_freq_shift(Some(FREQ_SHIFT));
+    assert_eq!(missing(&mut controller, &needs), [Requirement::NoContact]);
+    let pll = ControllerId::PllPhase { modulator: 1 };
+    controller.set_controller_enabled(pll, false).unwrap();
     assert_eq!(missing(&mut controller, &needs), needs);
 }
 
-/// Tip prep can work its way out of contact, but not switch on a PLL that
-/// somebody switched off. Neither does it take a limit nobody can read.
 #[test]
-fn a_pll_that_is_on_is_less_than_one_that_is_ok() {
-    for mock in [
-        mock(-100.0),
-        mock(-1.0).fail_every("pll_limit_hz", FaultKind::Protocol),
-    ] {
-        let mut controller = guarded(mock);
-        controller.set_freq_shift(Some(FREQ_SHIFT));
-        let both = [Requirement::PllOn, Requirement::PllOk];
-        assert_eq!(missing(&mut controller, &both), [Requirement::PllOk]);
-        let pll = ControllerId::PllPhase { modulator: 1 };
-        controller.set_controller_enabled(pll, false).unwrap();
-        assert_eq!(missing(&mut controller, &both), both);
+fn a_requirement_costs_only_the_reads_it_needs() {
+    let mock = mock(-1.0).build();
+    let obs = mock.observations();
+    let mut controller = GuardedController::new(Box::new(mock));
+    controller.unmet(&[Requirement::FeedbackOn]).unwrap();
+    // The mock reads whether a loop is on through `read_controller` too.
+    for read in ["read_controller", "get_bias", "scan_status"] {
+        assert!(!obs.lock().called(read), "{read}");
     }
+    controller.unmet(&[Requirement::ScanIdle]).unwrap();
+    assert!(obs.lock().called("scan_status"));
+    assert!(!obs.lock().called("read_controller"));
 }
 
 #[test]

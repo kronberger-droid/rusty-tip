@@ -48,6 +48,12 @@ pub enum DriftOp {
     Off,
 }
 
+impl DriftOp {
+    fn measures(self) -> bool {
+        matches!(self, Self::Measure | Self::Compensate)
+    }
+}
+
 fn default_window_ms() -> u64 {
     5_000
 }
@@ -240,9 +246,10 @@ impl Routine for DriftRoutine {
 
     /// The drift is read off the Z the loop holds the tip at.
     fn requires(&self) -> Vec<Requirement> {
-        match self.params.op {
-            DriftOp::Measure | DriftOp::Compensate => vec![Requirement::FeedbackOn],
-            _ => Vec::new(),
+        if self.params.op.measures() {
+            vec![Requirement::FeedbackOn]
+        } else {
+            Vec::new()
         }
     }
 
@@ -256,8 +263,7 @@ impl Routine for DriftRoutine {
 
     fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError> {
         let p = self.params.clone();
-        let measures = matches!(p.op, DriftOp::Measure | DriftOp::Compensate);
-        if measures && p.require_stream && !rt.controller().streams_signal(self.z) {
+        if p.op.measures() && p.require_stream && !rt.controller().streams_signal(self.z) {
             return Err(SpmError::Workflow(format!(
                 "the data stream does not carry Z (signal {}); add it to the TCP channel \
                  mapping and reconnect, or allow polling",

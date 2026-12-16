@@ -22,7 +22,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::controllers::{ControllerId, ControllerParams, ZLoopInput};
-use crate::signal_registry::SignalIndex;
 use crate::spm_controller::{SpmController, ZControllerStatus};
 use crate::spm_error::SpmError;
 
@@ -116,32 +115,9 @@ pub(crate) fn require_pll_loops(controller: &mut dyn SpmController) -> Result<()
     Ok(())
 }
 
-/// The phase-locked loop.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct PllState {
-    pub freq_shift_hz: Option<f64>,
-    /// Largest shift the PLL can follow, to either side.
-    pub limit_hz: Option<f64>,
-    /// Whether the amplitude and the phase loop are both on.
-    pub loops_on: bool,
-}
-
 /// Whether a shift sits at the end of a PLL's range.
 pub(crate) fn railed(freq_shift_hz: f64, limit_hz: f64) -> bool {
     freq_shift_hz.is_nan() || freq_shift_hz.abs() >= RAIL_SHARE * limit_hz
-}
-
-impl PllState {
-    /// The shift sits at the end of the range: the PLL has lost the
-    /// resonance, most likely since the tip touches the surface. `None`
-    /// without a shift or a limit to compare it to.
-    pub fn railed(&self) -> Option<bool> {
-        Some(railed(self.freq_shift_hz?, self.limit_hz?))
-    }
-
-    pub fn ok(&self) -> bool {
-        self.loops_on && self.railed() == Some(false)
-    }
 }
 
 /// A snapshot of the machine. See the [module docs](self).
@@ -157,7 +133,8 @@ pub struct MachineState {
     pub z_setpoint: Option<f64>,
     pub bias_v: Option<f64>,
     pub scan_running: Option<bool>,
-    pub pll: Option<PllState>,
+    /// Whether the amplitude and the phase loop of the PLL are both on.
+    pub pll_on: Option<bool>,
     pub z_m: Option<f64>,
 
     // Remembered, since the controller cannot say. Kept by `refresh`.
@@ -177,32 +154,13 @@ impl MachineState {
     /// A value the controller does not support or fails to give becomes
     /// `None`. Only a broken connection is an error, and then every value
     /// read back is unknown.
-    pub fn refresh(
-        &mut self,
-        controller: &mut dyn SpmController,
-        freq_shift: Option<SignalIndex>,
-    ) -> Result<(), SpmError> {
-        self.read_back(controller, Facts::ALL)?;
-        let rest = (|| {
-            let scan_running = known(controller.scan_status())?;
-            let pll = known(read_pll(controller, freq_shift))?;
-            Ok((scan_running, pll))
-        })();
-        match rest {
-            Ok((scan_running, pll)) => {
-                (self.scan_running, self.pll) = (scan_running, pll);
-                Ok(())
-            }
-            Err(e) => {
-                self.clear_readings();
-                Err(e)
-            }
-        }
+    pub fn refresh(&mut self, controller: &mut dyn SpmController) -> Result<(), SpmError> {
+        self.read_back(controller, Facts::ALL)
     }
 
     fn clear_readings(&mut self) {
         (self.feedback, self.bias_v, self.scan_running) = (None, None, None);
-        (self.pll, self.z_m) = (None, None);
+        (self.pll_on, self.z_m) = (None, None);
         (self.loop_input, self.z_setpoint) = (None, None);
     }
 
@@ -220,19 +178,16 @@ impl MachineState {
             self.saw_z_status(status);
         }
         let z_m = known(controller.z_position())?;
-        let z_loop = if facts.loop_input {
-            known(controller.read_controller(ControllerId::Z))?
-        } else {
-            None
-        };
-        let bias_v = if facts.bias {
-            known(controller.get_bias())?
-        } else {
-            None
-        };
+        let z_loop = known_if(facts.loop_input, || {
+            controller.read_controller(ControllerId::Z)
+        })?;
+        let bias_v = known_if(facts.bias, || controller.get_bias())?;
+        let scan_running = known_if(facts.scan, || controller.scan_status())?;
+        let pll_on = known_if(facts.pll, || pll_on(controller))?;
 
         self.feedback = status.and_then(feedback_of);
         (self.z_m, self.bias_v) = (z_m, bias_v);
+        (self.scan_running, self.pll_on) = (scan_running, pll_on);
         if let Some(ControllerParams::Z(params)) = z_loop.map(|reading| reading.params) {
             self.loop_input = Some(params.input());
             self.z_setpoint = Some(params.setpoint);
@@ -307,6 +262,14 @@ fn known<T>(read: Result<T, SpmError>) -> Result<Option<T>, SpmError> {
     }
 }
 
+/// [`known`], or unknown without a look if nobody `wanted` it.
+fn known_if<T>(
+    wanted: bool,
+    read: impl FnOnce() -> Result<T, SpmError>,
+) -> Result<Option<T>, SpmError> {
+    if wanted { known(read()) } else { Ok(None) }
+}
+
 /// `None` while the loop is held or changing over.
 fn feedback_of(status: ZControllerStatus) -> Option<Feedback> {
     match status {
@@ -319,24 +282,13 @@ fn feedback_of(status: ZControllerStatus) -> Option<Feedback> {
     }
 }
 
-fn read_pll(
-    controller: &mut dyn SpmController,
-    freq_shift: Option<SignalIndex>,
-) -> Result<PllState, SpmError> {
-    let mut loops_on = true;
+fn pll_on(controller: &mut dyn SpmController) -> Result<bool, SpmError> {
     for id in PLL_LOOPS {
-        loops_on &= controller.controller_enabled(id)?;
+        if !controller.controller_enabled(id)? {
+            return Ok(false);
+        }
     }
-    let mut pll = PllState {
-        freq_shift_hz: None,
-        limit_hz: None,
-        loops_on,
-    };
-    if let Some(signal) = freq_shift {
-        pll.freq_shift_hz = known(controller.read_signal(signal, true))?;
-        pll.limit_hz = known(controller.pll_limit_hz())?;
-    }
-    Ok(pll)
+    Ok(true)
 }
 
 /// Something a routine needs before it starts.
@@ -347,15 +299,28 @@ pub enum Requirement {
     Engaged,
     Withdrawn,
     NoContact,
-    /// Both of the PLL's loops on, wherever the frequency shift sits.
+    /// Both of the PLL's loops on, wherever the frequency shift sits. One
+    /// at the limit is for [`NoContact`](Self::NoContact) to find.
     PllOn,
-    /// [`PllOn`](Self::PllOn), and the shift off the limit.
-    PllOk,
     ScanIdle,
     TipSharp,
 }
 
 impl Requirement {
+    /// What [`holds`](Self::holds) goes by, beyond what is always read.
+    pub fn needs(self) -> Facts {
+        let none = Facts::NONE;
+        match self {
+            Self::NoContact => Facts {
+                contact: true,
+                ..none
+            },
+            Self::PllOn => Facts { pll: true, ..none },
+            Self::ScanIdle => Facts { scan: true, ..none },
+            Self::FeedbackOn | Self::Engaged | Self::Withdrawn | Self::TipSharp => none,
+        }
+    }
+
     /// Whether `state` is known to meet this.
     pub fn holds(self, state: &MachineState) -> bool {
         match self {
@@ -364,8 +329,7 @@ impl Requirement {
             Self::Withdrawn => state.engagement == Some(Engagement::Withdrawn),
             // Without a check the operator answers for this.
             Self::NoContact => matches!(state.contact, Contact::Clear | Contact::NotChecked),
-            Self::PllOn => state.pll.is_some_and(|pll| pll.loops_on),
-            Self::PllOk => state.pll.is_some_and(|pll| pll.ok()),
+            Self::PllOn => state.pll_on == Some(true),
             Self::ScanIdle => state.scan_running == Some(false),
             Self::TipSharp => state.tip == Some(TipCondition::Sharp),
         }
@@ -380,7 +344,6 @@ impl fmt::Display for Requirement {
             Self::Withdrawn => "the tip withdrawn",
             Self::NoContact => "a tip that is not in contact",
             Self::PllOn => "both loops of the PLL on",
-            Self::PllOk => "the PLL on, with its frequency shift off the limit",
             Self::ScanIdle => "no scan running",
             Self::TipSharp => "a tip known to be sharp",
         })
@@ -460,15 +423,18 @@ pub enum Command {
     CoarseMoveTo,
 }
 
-/// What a [`Rule`] needs looked up for a command, each at a cost: these take
-/// several round trips. The rest of the [`MachineState`] a rule may go by is
-/// remembered or always read, except the PLL and the scan, which are not.
+/// What a [`Rule`] or a [`Requirement`] needs looked up, each at a cost: these
+/// take up to several round trips. The rest of the [`MachineState`] is
+/// remembered or always read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Facts {
     pub bias: bool,
     /// What the Z loop regulates on, and its setpoint.
     pub loop_input: bool,
     pub contact: bool,
+    pub scan: bool,
+    /// Whether the PLL's loops are on.
+    pub pll: bool,
 }
 
 impl Facts {
@@ -476,18 +442,24 @@ impl Facts {
         bias: false,
         loop_input: false,
         contact: false,
+        scan: false,
+        pll: false,
     };
     pub const ALL: Self = Self {
         bias: true,
         loop_input: true,
         contact: true,
+        scan: true,
+        pll: true,
     };
 
-    fn and(self, other: Self) -> Self {
+    pub(crate) fn and(self, other: Self) -> Self {
         Self {
             bias: self.bias || other.bias,
             loop_input: self.loop_input || other.loop_input,
             contact: self.contact || other.contact,
+            scan: self.scan || other.scan,
+            pll: self.pll || other.pll,
         }
     }
 }
@@ -569,6 +541,7 @@ mod tests {
     use super::*;
     use crate::controllers::ZQuantity;
     use crate::mock_controller::{FaultKind, MockController};
+    use crate::signal_registry::SignalIndex;
 
     const FREQ_SHIFT: SignalIndex = SignalIndex(2);
 
@@ -586,7 +559,6 @@ mod tests {
             Requirement::Withdrawn,
             Requirement::NoContact,
             Requirement::PllOn,
-            Requirement::PllOk,
             Requirement::ScanIdle,
             Requirement::TipSharp,
         ];
@@ -601,7 +573,7 @@ mod tests {
             contact: Contact::Clear,
             ..Default::default()
         };
-        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
+        state.refresh(&mut controller).unwrap();
 
         assert_eq!(state.feedback, Some(Feedback::On));
         let input = state.loop_input.expect("the mock has a Z loop");
@@ -610,7 +582,7 @@ mod tests {
         assert!(
             state
                 .unmet(&[
-                    Requirement::PllOk,
+                    Requirement::PllOn,
                     Requirement::ScanIdle,
                     Requirement::NoContact,
                     Requirement::TipSharp
@@ -626,14 +598,14 @@ mod tests {
     fn the_feedback_height_stays_while_the_loop_is_off() {
         let mut controller = mock().build();
         let mut state = MachineState::default();
-        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
+        state.refresh(&mut controller).unwrap();
         let held = state.last_feedback_z_m.unwrap();
 
         controller
             .set_controller_enabled(ControllerId::Z, false)
             .unwrap();
         controller.set_z_position(held + 4e-10).unwrap();
-        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
+        state.refresh(&mut controller).unwrap();
 
         assert_eq!(state.feedback, Some(Feedback::Off));
         assert_eq!(state.last_feedback_z_m, Some(held));
@@ -651,30 +623,23 @@ mod tests {
             .fail_on_call("get_bias", 3, FaultKind::Io)
             .build();
         let mut state = MachineState::default();
-        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
+        state.refresh(&mut controller).unwrap();
         assert!(state.bias_v.is_some());
 
-        state.refresh(&mut controller, Some(FREQ_SHIFT)).unwrap();
+        state.refresh(&mut controller).unwrap();
         assert_eq!(state.bias_v, None);
-        assert!(state.pll.is_some(), "the other reads still count");
+        assert!(state.pll_on.is_some(), "the other reads still count");
 
-        state
-            .refresh(&mut controller, Some(FREQ_SHIFT))
-            .unwrap_err();
-        assert_eq!(state.pll, None, "nothing stale is left behind");
+        state.refresh(&mut controller).unwrap_err();
+        assert_eq!(state.pll_on, None, "nothing stale is left behind");
     }
 
     #[test]
     fn a_shift_at_the_limit_is_railed_even_when_it_jitters() {
-        let pll = |freq_shift_hz| PllState {
-            freq_shift_hz: Some(freq_shift_hz),
-            limit_hz: Some(76.29),
-            loops_on: true,
-        };
-        assert_eq!(pll(-76.29).railed(), Some(true));
-        assert_eq!(pll(75.9).railed(), Some(true));
-        assert_eq!(pll(f64::NAN).railed(), Some(true));
-        assert!(pll(-1.2).ok());
+        for shift in [-76.29, 75.9, f64::NAN] {
+            assert!(railed(shift, 76.29), "{shift}");
+        }
+        assert!(!railed(-1.2, 76.29));
     }
 
     #[test]

@@ -31,8 +31,8 @@ use crate::config::{ContactSignal, SafetyConfig};
 use crate::controllers::{ControllerId, ControllerParams, ControllerReading};
 use crate::limits::Limits;
 use crate::machine_state::{
-    Command, Contact, Engagement, MachineState, Requirement, RuleSet, TipCondition, TowardSurface,
-    railed, require_pll_loops,
+    Command, Contact, Engagement, Facts, MachineState, Requirement, RuleSet, TipCondition,
+    TowardSurface, railed, require_pll_loops,
 };
 use crate::rules;
 use crate::signal_registry::SignalIndex;
@@ -155,7 +155,6 @@ impl ContactCheck for NoSignal {
 pub struct GuardedController {
     inner: Box<dyn SpmController>,
     state: MachineState,
-    freq_shift: Option<SignalIndex>,
     contact_check: Option<Box<dyn ContactCheck>>,
     limits: Limits,
     toward: TowardSurface,
@@ -175,7 +174,6 @@ impl GuardedController {
                 contact: Contact::NotChecked,
                 ..MachineState::default()
             },
-            freq_shift: None,
             contact_check: None,
             rules: rules::standard(&limits, toward),
             limits,
@@ -210,7 +208,6 @@ impl GuardedController {
         };
         self.set_limits(limits, safety.z_toward_surface);
         self.set_contact_check(check);
-        self.set_freq_shift(freq_shift);
         Ok(())
     }
 
@@ -218,12 +215,6 @@ impl GuardedController {
     pub fn set_contact_check(&mut self, check: Option<Box<dyn ContactCheck>>) {
         self.contact_check = check;
         self.state.contact = self.no_contact_reading();
-    }
-
-    /// The signal the state of the PLL is read from; `None` for a machine
-    /// without one.
-    pub fn set_freq_shift(&mut self, signal: Option<SignalIndex>) {
-        self.freq_shift = signal;
     }
 
     /// What the rules hold commands to, and which way Z counts.
@@ -253,7 +244,7 @@ impl GuardedController {
     /// Read back what the controller can report. See
     /// [`MachineState::refresh`].
     pub fn refresh(&mut self) -> Result<()> {
-        self.state.refresh(&mut *self.inner, self.freq_shift)
+        self.state.refresh(&mut *self.inner)
     }
 
     /// Those of `requirements` that do not hold on the machine as it is now,
@@ -262,15 +253,21 @@ impl GuardedController {
         if requirements.is_empty() {
             return Ok(Vec::new());
         }
-        // Reading the shift waits for a fresh sample.
-        let shift = self
-            .freq_shift
-            .filter(|_| requirements.contains(&Requirement::PllOk));
-        self.state.refresh(&mut *self.inner, shift)?;
-        if requirements.contains(&Requirement::NoContact) {
+        let needs = requirements
+            .iter()
+            .fold(Facts::NONE, |all, r| all.and(r.needs()));
+        self.look_up(needs)?;
+        Ok(self.state.unmet(requirements))
+    }
+
+    /// Bring `facts` up to date, the contact included.
+    fn look_up(&mut self, facts: Facts) -> Result<()> {
+        self.state.read_back(&mut *self.inner, facts)?;
+        if facts.contact && self.check_contact()? == Contact::Unknown {
+            // One bad reading is no reason to end a run.
             self.check_contact()?;
         }
-        Ok(self.state.unmet(requirements))
+        Ok(())
     }
 
     /// Say what is known about the apex. It holds until something is done
@@ -330,12 +327,7 @@ impl GuardedController {
     /// now. Asked before every command that could cost the tip; a routine can
     /// ask ahead.
     pub fn ask(&mut self, command: Command) -> Result<()> {
-        let needs = self.rules.needs(&command);
-        self.state.read_back(&mut *self.inner, needs)?;
-        if needs.contact && self.check_contact()? == Contact::Unknown {
-            // One bad reading is no reason to end a run.
-            self.check_contact()?;
-        }
+        self.look_up(self.rules.needs(&command))?;
         match self.rules.check(&command, &self.state) {
             Ok(()) => Ok(()),
             Err(refusal) if self.enforced => {
