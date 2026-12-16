@@ -44,6 +44,7 @@ The transformer of spm-transformer-rs is used if it beats the simple score on th
 Every command that could cost the tip is checked against the machine's state before it is sent.
 An unknown fact counts as unsafe, and a withdraw is always allowed.
 A refused command ends the routine, and the tip withdraws.
+The one exception is a pulse or a dip refused since the tip seems to be in contact: that counts as contact, which does not end a run.
 The first rules:
 
 - no pulse and no dip while contact is suspected

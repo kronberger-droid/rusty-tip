@@ -285,6 +285,52 @@ fn a_pll_that_is_switched_off_is_left_off() {
     assert!(!controller.read_controller(amplitude).unwrap().enabled);
 }
 
+// -- Contact that only the check before a pulse sees -------------------------
+
+/// The tip can touch between the reading and the pulse. That costs the pulse
+/// and not the run.
+#[test]
+fn contact_right_before_a_pulse_does_not_end_the_run() {
+    let mut cfg = config();
+    cfg.tip_prep.max_cycles = Some(2);
+    cfg.tip_prep.contact_guard.max_contacts = 3;
+    let shifts = vec![BLUNT, -100.0, BLUNT];
+    let run = run(mock(models::scripted(shifts)), &cfg);
+
+    assert_eq!(run.result.as_ref().unwrap(), &Outcome::CycleLimit(2));
+    assert!(run.contacts.is_empty(), "no reading saw it");
+    assert_eq!(run.obs.pulses.len(), 1);
+}
+
+/// A check that sees contact wherever the tip lands, while the frequency
+/// shift looks fine.
+fn current_says_contact() -> AppConfig {
+    let mut cfg = config();
+    cfg.safety.contact_check = ContactSignal::Current;
+    cfg.safety.contact_current_a = Some(1e-12);
+    cfg.tip_prep.max_cycles = Some(3);
+    cfg.tip_prep.contact_guard.max_contacts = 3;
+    cfg
+}
+
+#[test]
+fn three_refused_pulses_in_a_row_back_off_like_three_contacts() {
+    let run = run(mock(|_| BLUNT), &current_says_contact());
+
+    assert_eq!(run.result.as_ref().unwrap(), &Outcome::CycleLimit(3));
+    assert_eq!(run.pulses_off_the_surface(), [true]);
+}
+
+#[test]
+fn switched_off_a_refused_pulse_ends_the_run() {
+    let mut cfg = current_says_contact();
+    cfg.tip_prep.contact_guard.enabled = false;
+    let run = run(mock(|_| BLUNT), &cfg);
+
+    assert!(matches!(run.result, Err(SpmError::Refused(_))));
+    assert!(run.obs.pulses.is_empty());
+}
+
 // -- Config -------------------------------------------------------------------
 
 #[test]
