@@ -55,6 +55,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `MockObservations::dips` records every dip.
   With `conditioned_by_pulses` the tip model decides when pulses have made the tip sharp.
 - **`MockControllerBuilder::z_toward_surface`** makes the mock count Z as the lab does, so that a wrong sign shows in a test.
+- **The mock can replay real scans.**
+  `SurfaceScenario::recorded` shows a tip in some condition by `Recording`s, at their real size, and `Recording::folder` reads a folder of `.sxm` files.
+  Tip changes, dips and contact work on them as on the drawn surface.
+- **`sxm`** reads Nanonis scan files.
 - **`line_reader`** hands out the lines of a running scan, as a `LineClassifier` takes them.
   Not tried on an instrument yet.
 
