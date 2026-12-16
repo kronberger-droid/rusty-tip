@@ -7,8 +7,8 @@ use crate::config::{AppConfig, TipPrepConfig};
 use crate::controller_types::BiasSweepPolarity;
 use crate::controllers::{ApplyPreset, ControllerId, PresetStore, TomlPresetStore};
 use crate::event::{Event, EventBus};
-use crate::guarded::GuardedController;
-use crate::machine_state::{PLL_LOOPS, railed, require_pll_loops};
+use crate::guarded::{GuardedController, shift_in_contact};
+use crate::machine_state::{Command, PLL_LOOPS, require_pll_loops};
 use crate::routine::{
     Cycles, ExitPolicy, LandingGate, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
     StableReadSpec, ZHome, run_routine,
@@ -89,13 +89,10 @@ pub fn run_tip_prep(
         freq_shift,
         current,
     } = params;
+    let mut controller = GuardedController::new(controller);
+    controller.configure(&config.safety, Some(freq_shift), Some(current))?;
     let mut routine = TipPrep::new(config, freq_shift, current);
-    run_routine(
-        &mut GuardedController::new(controller),
-        events,
-        shutdown,
-        &mut routine,
-    )
+    run_routine(&mut controller, events, shutdown, &mut routine)
 }
 
 // ============================================================================
@@ -153,6 +150,16 @@ struct SweepPlan {
     bias_range: (f64, f64),
     index: usize,
     total: usize,
+}
+
+impl SweepPlan {
+    /// The bias at each of `steps` steps. The end of the range is not one of
+    /// them.
+    fn biases(&self, steps: u16) -> impl Iterator<Item = f64> {
+        let (from, to) = self.bias_range;
+        let size = (to - from) / f64::from(steps);
+        (0..steps).map(move |step| from + f64::from(step) * size)
+    }
 }
 
 impl<'a> TipPrep<'a> {
@@ -251,7 +258,7 @@ impl<'a> TipPrep<'a> {
                 .read_stable(self.freq_shift, &self.read_spec)?;
 
             // Before the gates: a rail that jitters a little passes them.
-            if guarded && self.in_contact(&read) {
+            if guarded && self.in_contact(rt, &read) {
                 contacts += 1;
                 log::warn!(
                     "Tip in contact at {contacts} site(s) in a row: frequency shift {:.3} Hz{}",
@@ -315,9 +322,12 @@ impl<'a> TipPrep<'a> {
 
     /// Whether a frequency shift says the PLL has lost the resonance, with
     /// the tip on the surface most likely by touching it: the shift sits at
-    /// the PLL's limit, or is one exact value over and over.
-    fn in_contact(&self, read: &StableRead) -> bool {
-        read.frozen || self.pll_limit_hz.is_some_and(|hz| railed(read.value, hz))
+    /// the PLL's limit, or is one exact value over and over. The controller
+    /// is told, since a machine may have no check of its own.
+    fn in_contact(&self, rt: &mut Rt, read: &StableRead) -> bool {
+        let found = shift_in_contact(read.value, read.frozen, self.pll_limit_hz);
+        rt.controller().report_contact(found);
+        found
     }
 
     /// Read the PLL's limit, and say what contact will be judged by.
@@ -409,7 +419,26 @@ impl<'a> TipPrep<'a> {
             ..self.read_spec.clone()
         };
         let read = rt.signals()?.read_stable(self.freq_shift, &one_batch)?;
-        Ok(!self.in_contact(&read))
+        Ok(!self.in_contact(rt, &read))
+    }
+
+    /// Have the rules look at what the run is bound to do later, so a config
+    /// that cannot work ends now and not at the first stability check.
+    fn ask_ahead(&self, rt: &mut Rt) -> Result<(), SpmError> {
+        let stability = &self.config.tip_prep.stability;
+        if !stability.check_stability {
+            return Ok(());
+        }
+        // The rules go by magnitude, so one polarity speaks for both.
+        let plans = build_sweep_plans(&self.config.tip_prep);
+        let ends = plans.first().map(|plan| {
+            let mut biases = plan.biases(stability.bias_steps);
+            [biases.next(), biases.last()]
+        });
+        for volts in ends.into_iter().flatten().flatten() {
+            rt.controller().ask(Command::SetBias { volts })?;
+        }
+        Ok(())
     }
 
     /// The method's hardest pulse, where the tip is now. Returns it as fired.
@@ -817,22 +846,13 @@ impl<'a> TipPrep<'a> {
         }
 
         // Step bias through range
-        let bias_step_size = (plan.bias_range.1 - plan.bias_range.0) / sc.bias_steps as f64;
-        let mut current_bias = plan.bias_range.0;
-
-        for step in 0..sc.bias_steps {
+        for (step, bias) in plan.biases(sc.bias_steps).enumerate() {
             rt.check_shutdown()?;
-            rt.bias()?.set(current_bias)?;
+            rt.bias()?.set(bias)?;
 
-            log::debug!(
-                "Step {}/{}: bias={:.3}V",
-                step + 1,
-                sc.bias_steps,
-                current_bias
-            );
+            log::debug!("Step {}/{}: bias={:.3}V", step + 1, sc.bias_steps, bias);
 
             rt.settle(sc.step_period_ms)?;
-            current_bias += bias_step_size;
         }
 
         log::info!("Bias sweep completed");
@@ -901,6 +921,9 @@ impl Routine for TipPrep<'_> {
         }
 
         log::info!("Initializing...");
+        rt.controller().within_limits(Command::Pulse {
+            volts: self.config.pulse_method.max_voltage(),
+        })?;
         self.read_pll_limit(rt)?;
         rt.bias()?.set(self.config.tip_prep.initial_bias_v)?;
         rt.z()?
@@ -908,6 +931,8 @@ impl Routine for TipPrep<'_> {
         self.apply_z_preset(rt)?;
         rt.z()?
             .calibrated_approach_within(self.approach_timeout(), Some(self.landing.clone()))?;
+
+        self.ask_ahead(rt)?;
 
         // Clear the stream buffer to discard stale pre-approach data
         let timing = &self.config.tip_prep.timing;

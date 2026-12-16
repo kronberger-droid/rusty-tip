@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rusty_tip::SignalIndex;
 use rusty_tip::action::signals::Measurement;
-use rusty_tip::config::AppConfig;
+use rusty_tip::config::{AppConfig, ContactSignal};
 use rusty_tip::controller_types::{
     BiasSweepPolarity, PolaritySign, PulseMethod, RandomPolaritySwitch,
 };
@@ -37,6 +37,9 @@ const CURRENT_INDEX: SignalIndex = SignalIndex(0);
 fn fast_config() -> AppConfig {
     let mut cfg = AppConfig::default();
 
+    // The frequency shifts are scripted by the read, and the check before a
+    // pulse would use up some of them. `contact_guard.rs` runs with it.
+    cfg.safety.contact_check = ContactSignal::None;
     cfg.tip_prep.sharp_tip_bounds = [-2.0, 0.0];
     cfg.tip_prep.max_cycles = Some(5);
     cfg.tip_prep.max_duration_secs = None;

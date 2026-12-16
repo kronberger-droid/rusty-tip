@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 use crate::controller_types::{PulseMethod, StabilityConfig};
+use crate::limits::Limits;
+use crate::machine_state::TowardSurface;
 
 /// One more signal to stream, beyond the standard set. The TCP logger is
 /// asked for signals by `nanonis_index` and announces which column each
@@ -26,11 +28,71 @@ pub struct AppConfig {
     pub experiment_logging: ExperimentLoggingConfig,
     pub console: ConsoleConfig,
     #[serde(default)]
+    pub safety: SafetyConfig,
+    #[serde(default)]
     pub controllers: ControllersConfig,
     pub tip_prep: TipPrepConfig,
     pub pulse_method: PulseMethod,
     #[serde(default)]
     pub tcp_channel_mapping: Option<Vec<TcpChannelMapping>>,
+}
+
+/// What keeps the tip safe on this machine, whichever routine runs: how
+/// contact is noticed, and the limits. See [`crate::rules`].
+#[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SafetyConfig {
+    /// The signal that tells whether the tip touches the surface. It is read
+    /// before every pulse, and a pulse in contact is refused.
+    pub contact_check: ContactSignal,
+    /// Current that counts as contact, for `contact_check = "current"`. It
+    /// has to lie under what the preamp can report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-unit" = "A", "x-display-unit" = "nA"))]
+    pub contact_current_a: Option<f64>,
+    /// Which way the Z signal goes as the tip nears the surface.
+    pub z_toward_surface: TowardSurface,
+    /// The limits file (see [`crate::limits::Limits`]), relative to the
+    /// working directory unless absolute. Unset, only the built-in rules
+    /// hold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits_file: Option<String>,
+}
+
+/// How a machine notices contact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactSignal {
+    /// The frequency shift at the PLL's limit, or frozen. For an AFM.
+    #[default]
+    FreqShift,
+    /// The current at `contact_current_a` or more. For an STM.
+    Current,
+    /// Nothing looks for contact, and pulses are fired regardless.
+    None,
+}
+
+impl SafetyConfig {
+    /// What is wrong with it, without reading the limits file.
+    pub fn validate(&self) -> Result<(), String> {
+        match (self.contact_check, self.contact_current_a) {
+            (ContactSignal::Current, None) => {
+                Err("safety.contact_check = \"current\" needs a contact_current_a".into())
+            }
+            (_, Some(a)) if !a.is_finite() || a <= 0.0 => Err(format!(
+                "safety.contact_current_a has to be positive, not {a}"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The limits in its file, or the default ones without a file.
+    pub fn limits(&self) -> Result<Limits, String> {
+        self.limits_file.as_ref().map_or_else(
+            || Ok(Limits::default()),
+            |path| Limits::load(Path::new(path)),
+        )
+    }
 }
 
 /// Where controller presets are kept: one TOML file of `[[presets]]`,
@@ -118,6 +180,8 @@ impl AppConfig {
                 "tip_prep.timing.landing_tolerance must be a positive fraction, not {tolerance}"
             )));
         }
+
+        self.safety.validate().map_err(ConfigError::Message)?;
 
         if !(1..=6).contains(&self.nanonis.motor_group) {
             return Err(ConfigError::Message(format!(

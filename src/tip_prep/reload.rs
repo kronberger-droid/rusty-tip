@@ -89,6 +89,7 @@ pub const FROZEN: &[&str] = &[
     "console",
     "controllers",
     "tcp_channel_mapping",
+    "safety",
 ];
 
 /// `incoming` with the [`FROZEN`] fields put back as `running` has them,
@@ -140,6 +141,8 @@ pub fn keep_frozen(running: &AppConfig, mut incoming: AppConfig) -> (AppConfig, 
         differs(&running.tcp_channel_mapping, &incoming.tcp_channel_mapping),
     );
     incoming.tcp_channel_mapping = running.tcp_channel_mapping.clone();
+    keep(FROZEN[10], running.safety != incoming.safety);
+    incoming.safety = running.safety.clone();
     (incoming, kept)
 }
 
@@ -161,6 +164,7 @@ mod tests {
         incoming.tip_prep.max_cycles = Some(7);
         incoming.tip_prep.initial_z_setpoint_a = 1e-9;
         incoming.nanonis.host_ip = "10.0.0.1".into();
+        incoming.safety.limits_file = Some("other.toml".into());
 
         let (applied, kept) = keep_frozen(&running, incoming);
         assert_eq!(applied.tip_prep.sharp_tip_bounds, [-9.0, -1.0]);
@@ -170,7 +174,10 @@ mod tests {
             running.tip_prep.initial_z_setpoint_a
         );
         assert_eq!(applied.nanonis.host_ip, running.nanonis.host_ip);
-        assert_eq!(kept, vec!["tip_prep.initial_z_setpoint_a", "nanonis"]);
+        assert_eq!(
+            kept,
+            vec!["tip_prep.initial_z_setpoint_a", "nanonis", "safety"]
+        );
     }
 
     #[test]

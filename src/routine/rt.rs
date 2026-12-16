@@ -98,9 +98,10 @@ impl<'a> Rt<'a> {
         Ok(Presets { rt: self })
     }
 
-    /// Escape hatch: the bare controller, for operations the subsystem
-    /// handles don't cover. Calls made through this bypass event logging.
-    pub fn controller(&mut self) -> &mut dyn SpmController {
+    /// Escape hatch: the controller itself, for operations the subsystem
+    /// handles don't cover, and for what is known about the tip. Calls made
+    /// through this bypass event logging, not the rules.
+    pub fn controller(&mut self) -> &mut GuardedController {
         self.controller
     }
 

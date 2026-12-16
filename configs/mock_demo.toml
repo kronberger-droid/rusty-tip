@@ -58,7 +58,7 @@ status_interval = 5
 [tip_prep.stability]
 check_stability = true
 stable_tip_allowed_change = 0.2
-bias_range = [0.01, 2.0]
+bias_range = [0.2, 2.0]
 
 # 20 steps x 20 ms per sweep, vs the hardware default of 1000 x 200 ms
 # (which would be 200 s per sweep, 400 s for both polarities).

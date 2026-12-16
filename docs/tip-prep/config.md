@@ -37,6 +37,26 @@ The controller works out the divisor from the RT frequency, measures what the st
 The rate it records, and the drift gate uses, is the nominal base over divisor once the measurement has confirmed it, since that is exact where the measurement carries packet-timing jitter.
 A request that had to be rounded costs nothing but a warning at startup.
 
+## `[safety]` — what keeps the tip safe
+
+Set once per machine, and used by every routine; the workbench has it on the Connection page.
+[The rules](../library.md#what-a-routine-may-not-do) are always on, and this is what they go by.
+
+```toml
+[safety]
+contact_check = "freq_shift"       # "freq_shift" (AFM), "current" (STM) or "none"
+# contact_current_a = 5e-9         # for "current": what counts as contact (A)
+z_toward_surface = "decreasing"    # which way Z goes toward the surface, or "increasing"
+# limits_file = "limits.toml"      # see below
+```
+
+Contact is looked for right before every pulse, and a pulse in contact is refused, as is one when the check cannot tell, say with the PLL off.
+`contact_current_a` has to lie under what the preamp can report, or it is never reached.
+With `"none"` pulses are fired regardless.
+
+The limits file is the one [the agent interface](../agent-cli.md#read-only-and-limits) takes.
+Without one only the built-in limits hold.
+
 ## `[controllers]` — presets
 
 ```toml
@@ -163,7 +183,7 @@ When the check fails, the routine fires a maximum-voltage pulse and starts over.
 [tip_prep.stability]
 check_stability = true
 stable_tip_allowed_change = 0.2  # max freq-shift drift across the sweep (Hz)
-bias_range = [0.01, 2.0]         # sweep magnitude range (V), strictly positive
+bias_range = [0.2, 2.0]          # sweep magnitude range (V), strictly positive
 bias_steps = 1000
 step_period_ms = 200
 polarity_mode = "both"           # "positive", "negative", or "both"
@@ -171,6 +191,7 @@ scan_speed_m_s = 5e-9            # scan speed during the check; 5 nm/s if omitte
 ```
 
 `bias_range` is magnitude-only; `polarity_mode` decides the sign.
+Under a Z loop that regulates on current the sweep may not go below 0.1 V, or the loop would push the tip into the surface looking for its setpoint; the run ends before the first pulse if it would.
 `"both"` runs a positive sweep followed by a negative one.
 
 ## `[pulse_method]` — how pulse voltages are chosen

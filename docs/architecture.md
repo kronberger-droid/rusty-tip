@@ -21,7 +21,7 @@ flowchart TB
     session["Session + Job<br/>one connection, many runs<br/>src/session.rs"]
     harness["Routine harness<br/>run_routine, Rt, subsystem handles<br/>src/routine/"]
     actions["Actions<br/>one struct per operation<br/>src/action/"]
-    guarded["GuardedController<br/>remembers the state of the tip<br/>src/guarded.rs"]
+    guarded["GuardedController<br/>remembers the state of the tip,<br/>asks the rules<br/>src/guarded.rs"]
     trait["SpmController trait<br/>the hardware seam<br/>src/spm_controller.rs"]
     nanonis["NanonisController<br/>src/nanonis_controller.rs"]
     mock["MockController<br/>src/mock_controller.rs"]
@@ -116,7 +116,8 @@ The format is in [experiment-log.md](experiment-log.md), and `rt-log` reads it b
 | Module | Purpose |
 |---|---|
 | `spm_controller` | the hardware trait, `Capability`, stream snapshots |
-| `guarded` | `GuardedController`, which every routine runs on and which remembers the state of the tip; `ContactCheck` |
+| `guarded` | `GuardedController`, which every routine runs on and which remembers the state of the tip and asks the rules; `ContactCheck` |
+| `rules` | What is never done to a tip: the rules a command is checked against |
 | `nanonis_controller` | `SpmController` over nanonis-rs, plus the data stream |
 | `mock_controller` | in-memory `SpmController`; `sim` reproduces instrument behaviour |
 | `loop_model` | the Z feedback-loop model the mock runs |

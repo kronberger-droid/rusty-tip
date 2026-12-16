@@ -45,7 +45,7 @@ The first rules:
 - no dip and no Z move nearer than the dip limit
 - no sideways coarse steps unless withdrawn
 - no bias, pulse or setpoint outside `Limits`, where the bias limit may depend on what the Z loop regulates on
-- no switching the loop off while the PLL is not OK
+- no switching the loop off while the tip may be in contact
 
 The rules bound what is sent; they cannot promise that the tip survives.
 

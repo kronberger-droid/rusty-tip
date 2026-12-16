@@ -23,7 +23,7 @@ use crate::event::Event;
 use crate::experiment_log::{LogEvent, ToolSchema};
 use crate::routine::{ExitPolicy, Outcome, Routine, Rt, RunSetup};
 use crate::signal_registry::SignalIndex;
-use crate::spm_controller::DriftComp;
+use crate::spm_controller::{DriftComp, SpmController};
 use crate::spm_error::SpmError;
 
 /// Picometres to metres: the unit drift is spoken of in.

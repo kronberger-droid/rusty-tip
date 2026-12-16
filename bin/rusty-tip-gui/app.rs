@@ -169,7 +169,7 @@ impl WorkbenchApp {
         // Drop first: a restart on the same address needs it free.
         self.control = None;
         let form = &self.pane.form;
-        self.pane.agent_applied = Some((form.agent_socket, form.agent_addr.trim().to_string()));
+        self.pane.agent_applied = Some(form.agent_wanted());
         let read_only = match form.agent_socket {
             AgentSocket::Off => {
                 self.pane.agent_status = None;
@@ -178,10 +178,14 @@ impl WorkbenchApp {
             AgentSocket::ReadOnly => true,
             AgentSocket::Full => false,
         };
-        let serving = control::Serving {
-            read_only,
-            ..control::Serving::default()
+        let limits = match form.safety.limits() {
+            Ok(limits) => limits,
+            Err(e) => {
+                self.pane.agent_status = Some(Err(format!("not listening: {e}")));
+                return;
+            }
         };
+        let serving = control::Serving { read_only, limits };
         match control::server::Server::start(form.agent_addr.trim(), self.session.remote(), serving)
         {
             Ok(server) => {
@@ -407,7 +411,13 @@ impl WorkbenchApp {
 
     fn apply_pane_action(&mut self, action: Option<PaneAction>) {
         match action {
-            Some(PaneAction::Connect(backend)) => self.send(SessionCmd::Connect(backend)),
+            Some(PaneAction::Connect(backend)) => {
+                // An agent is told the limits the connection runs with.
+                if self.pane.agent_applied != Some(self.pane.form.agent_wanted()) {
+                    self.apply_agent_socket();
+                }
+                self.send(SessionCmd::Connect(backend));
+            }
             Some(PaneAction::Disconnect) => self.send(SessionCmd::Disconnect),
             Some(PaneAction::Reconnect) => self.send(SessionCmd::Reconnect),
             Some(PaneAction::ReloadPresets) => self.send(SessionCmd::ReloadPresets),

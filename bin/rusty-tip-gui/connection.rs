@@ -18,12 +18,14 @@ use eframe::egui;
 use log::LevelFilter;
 use serde::{Deserialize, Serialize};
 
-use rusty_tip::config::{MotorZApproach, TcpChannelMapping};
+use rusty_tip::config::{ContactSignal, MotorZApproach, SafetyConfig, TcpChannelMapping};
+use rusty_tip::machine_state::TowardSurface;
 use rusty_tip::nanonis_controller::CoarseMotor;
 use rusty_tip::session::{
     Backend, ConnState, NanonisBackend, PresetLoad, SessionStatus, SessionUpdate,
 };
 
+use crate::form::number_field;
 use crate::units::{format_si, number};
 use crate::widgets::{Tone, path_field, section, stat, status_dot, toned, toned_if};
 
@@ -38,6 +40,9 @@ pub enum BackendKind {
     Nanonis,
     Mock,
 }
+
+/// The agent socket's mode, address and limits file.
+pub type AgentSettings = (AgentSocket, String, Option<String>);
 
 /// Whether the window serves the control socket, and what it lets through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -111,6 +116,9 @@ pub struct ConnectionForm {
     /// Which coarse Z direction approaches the sample.
     #[serde(default)]
     pub motor_z_approach: MotorZApproach,
+    /// How contact is noticed, and the limits.
+    #[serde(default)]
+    pub safety: SafetyConfig,
     pub log_dir: String,
     /// How much the activity log says. The pane's setting, kept between
     /// starts; it is about this window, not the connection, so a config
@@ -155,6 +163,7 @@ impl Default for ConnectionForm {
             tcp_channel_mapping: Vec::new(),
             motor_group: default_motor_group(),
             motor_z_approach: MotorZApproach::default(),
+            safety: SafetyConfig::default(),
             log_dir: "./experiments".into(),
             log_level: default_log_level(),
             agent_socket: AgentSocket::default(),
@@ -236,6 +245,7 @@ impl ConnectionForm {
             group,
             z_approach: self.motor_z_approach,
         };
+        self.safety.validate()?;
         let optional = |s: &str| (!s.trim().is_empty()).then(|| PathBuf::from(s.trim()));
         Ok(NanonisBackend {
             host: self.host.trim().to_string(),
@@ -246,6 +256,7 @@ impl ConnectionForm {
             settings_file: optional(&self.settings_file),
             tcp_channel_mapping,
             motor,
+            safety: self.safety.clone(),
         })
     }
 
@@ -255,6 +266,15 @@ impl ConnectionForm {
             BackendKind::Mock => Ok(Backend::Mock),
             BackendKind::Nanonis => Ok(Backend::Nanonis(self.nanonis()?)),
         }
+    }
+
+    /// What the agent socket runs with: its mode, address and limits file.
+    pub fn agent_wanted(&self) -> AgentSettings {
+        (
+            self.agent_socket,
+            self.agent_addr.trim().to_string(),
+            self.safety.limits_file.clone(),
+        )
     }
 
     pub fn log_dir(&self) -> Option<PathBuf> {
@@ -308,6 +328,7 @@ impl ConnectionForm {
             .collect();
         self.motor_group = b.motor.group_number();
         self.motor_z_approach = b.motor.z_approach;
+        self.safety = b.safety.clone();
         if let Some(dir) = &s.log_dir {
             self.log_dir = dir.display().to_string();
         }
@@ -346,9 +367,9 @@ pub struct ConnectionPane {
     pub status: SessionStatus,
     /// Where the agent socket listens, or why it does not.
     pub agent_status: Option<Result<String, String>>,
-    /// The mode and address the socket was last set up with, so only a
+    /// What the socket was last set up with, so only a
     /// real change restarts it and cuts off its clients.
-    pub agent_applied: Option<(AgentSocket, String)>,
+    pub agent_applied: Option<AgentSettings>,
 }
 
 impl ConnectionPane {
@@ -578,10 +599,7 @@ impl ConnectionPane {
                         egui::TextEdit::singleline(&mut self.form.agent_addr).desired_width(140.0),
                     );
                     // The address applies when editing ends, not on every key.
-                    let wanted = (
-                        self.form.agent_socket,
-                        self.form.agent_addr.trim().to_string(),
-                    );
+                    let wanted = self.form.agent_wanted();
                     if (self.form.agent_socket != before || addr.lost_focus())
                         && self.agent_applied.as_ref() != Some(&wanted)
                     {
@@ -734,6 +752,75 @@ impl ConnectionPane {
             "The Motor module's group to drive, and which of its Z buttons moves the tip \
              toward the sample. Retracts go the other way.",
         );
+        ui.end_row();
+
+        self.render_safety(ui);
+    }
+
+    fn render_safety(&mut self, ui: &mut egui::Ui) {
+        let safety = &mut self.form.safety;
+        ui.label("Contact check");
+        ui.horizontal(|ui| {
+            let label = |signal| match signal {
+                ContactSignal::FreqShift => "frequency shift",
+                ContactSignal::Current => "current",
+                ContactSignal::None => "none",
+            };
+            egui::ComboBox::from_id_salt("contact_check")
+                .selected_text(label(safety.contact_check))
+                .show_ui(ui, |ui| {
+                    for signal in [
+                        ContactSignal::FreqShift,
+                        ContactSignal::Current,
+                        ContactSignal::None,
+                    ] {
+                        ui.selectable_value(&mut safety.contact_check, signal, label(signal));
+                    }
+                });
+            if safety.contact_check == ContactSignal::Current {
+                ui.label("from");
+                let mut amps = serde_json::json!(safety.contact_current_a);
+                if number_field(ui, &mut amps, Some("A"), Some("nA")) {
+                    safety.contact_current_a = amps.as_f64();
+                }
+            }
+        })
+        .response
+        .on_hover_text(
+            "What tells that the tip touches the surface. It is read before every pulse of a \
+             routine, and a pulse in contact is refused. With none, pulses are fired \
+             regardless.",
+        );
+        ui.end_row();
+
+        ui.label("Toward the surface");
+        ui.horizontal(|ui| {
+            let label = |toward| match toward {
+                TowardSurface::Decreasing => "Z falls",
+                TowardSurface::Increasing => "Z grows",
+            };
+            egui::ComboBox::from_id_salt("z_toward_surface")
+                .selected_text(label(safety.z_toward_surface))
+                .show_ui(ui, |ui| {
+                    for toward in [TowardSurface::Decreasing, TowardSurface::Increasing] {
+                        ui.selectable_value(&mut safety.z_toward_surface, toward, label(toward));
+                    }
+                });
+        });
+        ui.end_row();
+
+        ui.label("Limits file");
+        ui.horizontal(|ui| {
+            let mut path = safety.limits_file.clone().unwrap_or_default();
+            path_field(ui, &mut path, 320.0, || {
+                rfd::FileDialog::new()
+                    .add_filter("Limits", &["toml"])
+                    .pick_file()
+            });
+            safety.limits_file = (!path.trim().is_empty()).then_some(path);
+        })
+        .response
+        .on_hover_text("The bounds no routine may leave; read on connect");
         ui.end_row();
     }
 
@@ -955,6 +1042,12 @@ mod tests {
                 motor: CoarseMotor {
                     group: nanonis_rs::motor::MotorGroup::Group3,
                     z_approach: MotorZApproach::Minus,
+                },
+                safety: SafetyConfig {
+                    contact_check: ContactSignal::Current,
+                    contact_current_a: Some(5e-9),
+                    z_toward_surface: TowardSurface::Increasing,
+                    limits_file: Some("/lab/limits.toml".into()),
                 },
                 ..NanonisBackend::default()
             },

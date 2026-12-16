@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use rusty_tip::SignalIndex;
-use rusty_tip::config::AppConfig;
+use rusty_tip::config::{AppConfig, ContactSignal};
 use rusty_tip::controller_types::BiasSweepPolarity;
 use rusty_tip::controllers::ControllerId;
 use rusty_tip::event::{EventAccumulator, EventBus};
@@ -73,6 +73,9 @@ fn run(mock: MockControllerBuilder, cfg: &AppConfig) -> Run {
     events.add_observer(Box::new(log.clone()));
     let mut routine = TipPrep::new(cfg, FREQ_SHIFT, CURRENT);
     let mut controller = GuardedController::new(Box::new(mock));
+    controller
+        .configure(&cfg.safety, Some(FREQ_SHIFT), Some(CURRENT))
+        .unwrap();
     let result = run_routine(&mut controller, &events, &ShutdownFlag::new(), &mut routine);
     let obs = obs.lock().clone();
     Run {
@@ -146,11 +149,20 @@ fn a_jittering_rail_is_contact_too() {
 }
 
 /// A controller that cannot say where its PLL ends still has the frozen
-/// reading to go by.
+/// reading to go by, and fires a pulse if the operator says not to check.
 #[test]
 fn without_a_limit_a_frozen_reading_is_still_contact() {
-    let builder = mock(always_in_contact).fail_every("pll_limit_hz", FaultKind::Protocol);
-    let run = run(builder, &config());
+    let mock = || mock(always_in_contact).fail_every("pll_limit_hz", FaultKind::Protocol);
+    let mut cfg = config();
+    // The check before a pulse has nothing to compare the shift to, so it
+    // cannot rule contact out.
+    assert!(matches!(
+        run(mock(), &cfg).result,
+        Err(SpmError::Refused(_))
+    ));
+
+    cfg.safety.contact_check = ContactSignal::None;
+    let run = run(mock(), &cfg);
 
     assert_eq!(run.pulses_off_the_surface(), [true]);
     assert_eq!(run.contacts[0].limit_hz, None);
@@ -286,4 +298,33 @@ fn a_back_off_toward_the_surface_is_refused() {
         cfg.tip_prep.contact_guard.back_off_nm = bad;
         assert!(cfg.validate().is_err(), "{bad}");
     }
+}
+
+/// What cannot work is said before the tip moves, not at the first pulse.
+#[test]
+fn a_run_whose_hardest_pulse_is_over_the_limit_ends_before_the_approach() {
+    let dir = std::env::temp_dir().join(format!("rusty-tip-limits-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("limits.toml");
+    std::fs::write(&path, "max_pulse_v = 0.5\n").unwrap();
+    let mut cfg = config();
+    cfg.safety.limits_file = Some(path.display().to_string());
+    let run = run(mock(models::always(BLUNT)), &cfg);
+
+    assert!(matches!(run.result, Err(SpmError::Refused(_))));
+    assert_eq!(run.obs.approach_count, 0);
+    assert!(run.obs.withdraw_count > 0);
+}
+
+/// On a current loop the sweep may not come near 0 V.
+#[test]
+fn a_sweep_down_to_no_bias_is_refused_before_the_first_pulse() {
+    let mut cfg = config();
+    cfg.tip_prep.stability.check_stability = true;
+    cfg.tip_prep.stability.bias_range = (0.01, 2.0);
+    cfg.tip_prep.stability.bias_steps = 1000;
+    let run = run(mock(models::always(BLUNT)), &cfg);
+
+    assert!(matches!(run.result, Err(SpmError::Refused(_))));
+    assert!(run.obs.pulses.is_empty());
 }

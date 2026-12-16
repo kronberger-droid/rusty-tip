@@ -9,7 +9,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - **Shared types for the tip-safety rules and the O-tip routine.**
-  Nothing uses them yet, so no routine behaves differently.
   - `machine_state` holds `MachineState` (the Z loop and what it regulates on, bias, scan, PLL, Z, contact, tip), `Command` and `Rule` for refusing an operation before it is sent, and `Requirement` for what a routine needs to start.
     An unknown fact counts as unsafe.
   - `line_classifier` holds `LineClassifier`, which scores the tip after every scan line and remembers the lines before a dip, and a `ScriptedClassifier` for tests.
@@ -26,10 +25,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The state of the tip is followed through a run.**
   `GuardedController` wraps any controller and remembers what the commands did: approaching, engaged, homed or withdrawn, the last height under feedback, suspected contact, the tip's condition.
   It looks for contact by the frequency shift (`FreqShiftContact`) or by a current limit for an STM (`CurrentContact`), or not at all; `ContactCheck` is the trait for another way.
-  Nothing is refused by it yet, so no routine behaves differently.
+- **A routine is kept from what could cost the tip.**
+  Before a pulse, a dip, an approach, a coarse step, a change of bias or setpoint and a few more, what the rules need is read again and the rules in `rules` are asked.
+  Refused are, among others, a pulse in contact or when that cannot be told, steps to the side unless withdrawn, and a bias under 0.1 V on a current loop; [library.md](docs/library.md#what-a-routine-may-not-do) has the list.
+  A refused command is not sent, and the run ends with the tip withdrawn.
+  The operator's own commands are sent as before, with a warning in the log.
+  Tested on the mock only.
+- **`[safety]` in the config**, and on the workbench's Connection page: what tells contact (`freq_shift`, `current` or `none`), which way Z goes toward the surface, and the limits file.
+- `Limits` has `min_bias_v` and `max_dip_m`, and `serve` reports the limits of the config it was started with.
 - `SpmController` gains `controller_enabled`, which asks Nanonis for a loop's on/off state alone instead of all its parameters.
 - **Breaking (library):** `run_routine`, `Rt::new` and `JobCx::controller` take a `GuardedController`.
-  Wrap yours with `GuardedController::new(Box::new(controller))`; a job that calls the controller directly has to import `SpmController`.
+  Wrap yours with `GuardedController::new(Box::new(controller))`; a job or routine that calls the controller directly has to import `SpmController`.
 - **Breaking (library):** `MachineState::refresh` takes the frequency-shift signal as an `Option`, for a machine without a PLL, and `Engagement` has two new variants, `Approaching` and `Homed`.
 - **Breaking (library):** `SpmError` has a new variant, `Refused`.
 - **The mock can show the tip in its scans.**
@@ -46,6 +52,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`MockControllerBuilder::z_toward_surface`** makes the mock count Z as the lab does, so that a wrong sign shows in a test.
 - **`line_reader`** hands out the lines of a running scan, as a `LineClassifier` takes them.
   Not tried on an instrument yet.
+
+### Changed
+
+- **The stability sweep goes down to 0.2 V by default, not 0.01 V.**
+  A config with a lower `bias_range` is refused on a current loop before the first pulse.
+- **Breaking (library):** `MachineState::contact_suspected` is now `contact`, a `Contact`, which tells "not checked" from "cannot tell".
+  `Feedback::On` carries nothing any more: what the loop regulates on and its setpoint are `loop_input` and `z_setpoint`, known with the loop off too.
 
 ### Removed
 
