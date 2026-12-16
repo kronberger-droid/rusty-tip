@@ -194,7 +194,7 @@ The harness's own kinds are `routine/cleanup_failed`, `routine/panicked`, `routi
 ## What is known about the tip
 
 A controller cannot say whether the tip is engaged, or that a pulse has changed the apex.
-`GuardedController` sees every command, so it remembers what they did, as a `MachineState`: engaged, homed or withdrawn, the height the loop last held, whether contact is suspected, and the condition of the tip.
+`GuardedController` sees every command, so it remembers what they did, as a `MachineState`: approaching, engaged, homed or withdrawn, the height the loop last held, whether contact is suspected, and the condition of the tip.
 Whatever it cannot be sure of is `None`: after a failed withdraw, after loading settings, and at the start of every job, since the instrument is the operator's between two jobs.
 
 How a machine notices contact is a `ContactCheck`, set with `set_contact_check`:

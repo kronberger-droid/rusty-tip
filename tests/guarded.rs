@@ -9,7 +9,7 @@ use rusty_tip::controllers::ControllerId;
 use rusty_tip::guarded::{Contact, CurrentContact, FreqShiftContact, GuardedController};
 use rusty_tip::machine_state::{Engagement, TipCondition};
 use rusty_tip::mock_controller::{FaultKind, MockController, MockControllerBuilder, models};
-use rusty_tip::spm_controller::{SpmController, ZHomeMode};
+use rusty_tip::spm_controller::{SpmController, ZControllerStatus, ZHomeMode};
 
 const FREQ_SHIFT: SignalIndex = SignalIndex(2);
 const CURRENT: SignalIndex = SignalIndex(0);
@@ -64,7 +64,7 @@ fn a_polled_approach_lands_when_it_stops_running() {
     let mut controller = guarded(mock(-1.0).approach_takes_polls(1));
     controller.auto_approach(false, WAIT).unwrap();
     assert!(controller.auto_approach_running().unwrap());
-    assert_eq!(controller.state().engagement, None);
+    assert_eq!(controller.state().engagement, Some(Engagement::Approaching));
     assert!(!controller.auto_approach_running().unwrap());
     assert_eq!(controller.state().engagement, Some(Engagement::Engaged));
 }
@@ -198,4 +198,36 @@ fn moving_on_ends_a_clear_reading_but_not_a_suspicion() {
     controller.check_contact().unwrap();
     controller.withdraw(true, WAIT).unwrap();
     assert_eq!(controller.state().contact_suspected, Some(true));
+}
+
+/// The steps may have taken the tip anywhere, so the approach ending later
+/// is no landing.
+#[test]
+fn a_coarse_step_during_an_approach_leaves_the_tip_unknown() {
+    let mut controller = guarded(mock(-1.0).approach_takes_polls(1));
+    controller.auto_approach(false, WAIT).unwrap();
+    let step = MotorDisplacement { x: 0, y: 0, z: -1 };
+    controller.move_motor_3d(step, true).unwrap();
+    while controller.auto_approach_running().unwrap() {}
+    assert_eq!(controller.state().engagement, None);
+}
+
+/// Safe-tip pulls the tip back without a command to follow.
+#[test]
+fn a_tripped_safe_tip_is_noticed_by_a_refresh_and_by_a_status_read() {
+    let look: [fn(&mut GuardedController); 2] = [
+        |c| c.refresh(Some(FREQ_SHIFT)).unwrap(),
+        |c| assert_eq!(c.z_controller_status().unwrap(), ZControllerStatus::SafeTip),
+    ];
+    for look in look {
+        let mock = mock(-1.0).build();
+        let obs = mock.observations();
+        let mut controller = GuardedController::new(Box::new(mock));
+        controller.auto_approach(true, WAIT).unwrap();
+        controller.refresh(Some(FREQ_SHIFT)).unwrap();
+        obs.lock().safe_tip_tripped = true;
+        look(&mut controller);
+        assert_eq!(controller.state().engagement, Some(Engagement::Withdrawn));
+        assert_eq!(controller.state().last_feedback_z_m, None);
+    }
 }

@@ -20,9 +20,9 @@ use nanonis_rs::{
     tip_recovery::TipShaperConfig,
 };
 
-use crate::action::signals::is_frozen;
+use crate::action::signals::{compute_stability_metrics, is_frozen};
 use crate::controllers::{ControllerId, ControllerParams, ControllerReading};
-use crate::machine_state::{Engagement, MachineState, PLL_LOOPS, TipCondition, railed};
+use crate::machine_state::{Engagement, MachineState, TipCondition, railed, require_pll_loops};
 use crate::signal_registry::SignalIndex;
 use crate::spm_controller::{
     AcquisitionMode, Capability, DataStreamStatus, DriftComp, Result, ScanBuffer, SpmController,
@@ -30,8 +30,16 @@ use crate::spm_controller::{
 };
 use crate::spm_error::SpmError;
 
-/// Samples a contact check looks at, enough to tell a frozen signal.
-const CHECK_SAMPLES: usize = 50;
+/// The samples a contact check looks at, enough to tell a frozen signal.
+/// Fewer off the stream, where each is a round trip.
+fn read(controller: &mut dyn SpmController, signal: SignalIndex) -> Result<Vec<f64>> {
+    let count = if controller.streams_signal(signal) {
+        50
+    } else {
+        10
+    };
+    controller.read_signal_samples(signal, count)
+}
 
 /// How a machine notices that the tip touches the surface. An AFM sees it on
 /// the frequency shift, an STM on the current.
@@ -62,21 +70,16 @@ impl ContactCheck for FreqShiftContact {
     }
 
     fn in_contact(&self, controller: &mut dyn SpmController) -> Result<bool> {
-        for id in PLL_LOOPS {
-            if !controller.read_controller(id)?.enabled {
-                return Err(SpmError::Workflow(format!(
-                    "no frequency shift to go by: the {id} loop is switched off"
-                )));
-            }
-        }
+        require_pll_loops(controller)?;
         let limit_hz = controller.pll_limit_hz()?;
         if !limit_hz.is_finite() || limit_hz <= 0.0 {
             return Err(SpmError::Workflow(format!(
                 "the PLL limit reads {limit_hz} Hz"
             )));
         }
-        let samples = controller.read_signal_samples(self.signal, CHECK_SAMPLES)?;
-        Ok(is_frozen(&samples) || railed(mean(&samples), limit_hz))
+        let samples = read(controller, self.signal)?;
+        let (mean, ..) = compute_stability_metrics(&samples);
+        Ok(is_frozen(&samples) || railed(mean, limit_hz))
     }
 }
 
@@ -106,16 +109,12 @@ impl ContactCheck for CurrentContact {
     }
 
     fn in_contact(&self, controller: &mut dyn SpmController) -> Result<bool> {
-        let current = mean(&controller.read_signal_samples(self.signal, CHECK_SAMPLES)?);
+        let (current, ..) = compute_stability_metrics(&read(controller, self.signal)?);
         if current.is_nan() {
             return Err(SpmError::Workflow("the current reads as no number".into()));
         }
         Ok(current.abs() >= self.limit_a)
     }
-}
-
-fn mean(samples: &[f64]) -> f64 {
-    samples.iter().sum::<f64>() / samples.len() as f64
 }
 
 /// What [`GuardedController::check_contact`] found.
@@ -135,8 +134,6 @@ pub struct GuardedController {
     inner: Box<dyn SpmController>,
     state: MachineState,
     contact_check: Option<Box<dyn ContactCheck>>,
-    /// An approach was started and has not been seen to end.
-    approaching: bool,
     /// Z home was last set to back off from wherever the tip is.
     home_backs_off: bool,
 }
@@ -148,7 +145,6 @@ impl GuardedController {
             inner,
             state: MachineState::default(),
             contact_check: None,
-            approaching: false,
             home_backs_off: false,
         }
     }
@@ -179,7 +175,6 @@ impl GuardedController {
     /// Start over, for whenever somebody else may have had the controller.
     pub fn forget(&mut self) {
         self.state = MachineState::default();
-        self.approaching = false;
         self.home_backs_off = false;
     }
 
@@ -202,31 +197,20 @@ impl GuardedController {
         }
     }
 
-    /// The tip moved, or was told to. A clear reading was of where it stood;
-    /// a suspicion stays until a reading clears it.
-    fn moved(&mut self, engagement: Option<Engagement>) {
-        self.state.engagement = engagement;
-        self.contact_is_stale();
-    }
-
-    fn contact_is_stale(&mut self) {
-        if self.state.contact_suspected == Some(false) {
-            self.state.contact_suspected = None;
-        }
-    }
-
     /// A coarse step, done or failed halfway. Withdrawn is the one place it
     /// can start from and still be known.
     fn stepped(&mut self) {
-        self.state.last_feedback_z_m = None;
-        let withdrawn = Some(Engagement::Withdrawn);
-        self.moved(withdrawn.filter(|_| self.state.engagement == withdrawn));
+        let still = self
+            .state
+            .engagement
+            .filter(|e| *e == Engagement::Withdrawn);
+        self.state.moved_away(still);
     }
 
     /// Something was done to the apex.
     fn tip_changed(&mut self) {
         self.state.tip = None;
-        self.contact_is_stale();
+        self.state.contact_is_stale();
     }
 }
 
@@ -269,33 +253,34 @@ impl SpmController for GuardedController {
     }
 
     fn withdraw(&mut self, wait: bool, timeout: Duration) -> Result<()> {
-        self.approaching = false;
-        self.state.last_feedback_z_m = None;
         let result = self.inner.withdraw(wait, timeout);
-        self.moved((result.is_ok() && wait).then_some(Engagement::Withdrawn));
+        self.state
+            .moved_away((result.is_ok() && wait).then_some(Engagement::Withdrawn));
         result
     }
 
     fn auto_approach(&mut self, wait: bool, timeout: Duration) -> Result<()> {
         let result = self.inner.auto_approach(wait, timeout);
-        self.approaching = result.is_ok() && !wait;
-        self.moved((result.is_ok() && wait).then_some(Engagement::Engaged));
+        // It may have taken coarse steps, so the old height goes.
+        self.state.moved_away(match (&result, wait) {
+            (Ok(()), true) => Some(Engagement::Engaged),
+            (Ok(()), false) => Some(Engagement::Approaching),
+            (Err(_), _) => None,
+        });
         result
     }
 
     fn auto_approach_running(&mut self) -> Result<bool> {
         let running = self.inner.auto_approach_running()?;
-        if self.approaching && !running {
-            self.approaching = false;
-            self.moved(Some(Engagement::Engaged));
+        if !running && self.state.engagement == Some(Engagement::Approaching) {
+            self.state.moved(Some(Engagement::Engaged));
         }
         Ok(running)
     }
 
     fn auto_approach_stop(&mut self) -> Result<()> {
-        if self.approaching {
-            self.approaching = false;
-            self.moved(None);
+        if self.state.engagement == Some(Engagement::Approaching) {
+            self.state.moved(None);
         }
         self.inner.auto_approach_stop()
     }
@@ -310,29 +295,25 @@ impl SpmController for GuardedController {
     fn go_z_home(&mut self) -> Result<()> {
         let result = self.inner.go_z_home();
         let to = match self.state.engagement {
-            _ if result.is_err() || !self.home_backs_off => None,
             Some(Engagement::Engaged | Engagement::Homed) => Some(Engagement::Homed),
-            from => from,
+            Some(Engagement::Withdrawn) => Some(Engagement::Withdrawn),
+            Some(Engagement::Approaching) | None => None,
         };
-        self.moved(to);
+        self.state
+            .moved(to.filter(|_| result.is_ok() && self.home_backs_off));
         result
     }
 
     fn set_z_position(&mut self, z_m: f64) -> Result<()> {
         let result = self.inner.set_z_position(z_m);
-        let engaged = Some(Engagement::Engaged);
-        self.moved(engaged.filter(|_| self.state.engagement == engaged));
+        let still = self.state.engagement.filter(|e| *e == Engagement::Engaged);
+        self.state.moved(still);
         result
     }
 
     fn z_controller_status(&mut self) -> Result<ZControllerStatus> {
         let status = self.inner.z_controller_status()?;
-        // A tripped safe-tip has pulled the tip back by itself.
-        if matches!(status, ZControllerStatus::SafeTip) {
-            self.approaching = false;
-            self.state.last_feedback_z_m = None;
-            self.moved(Some(Engagement::Withdrawn));
-        }
+        self.state.saw_z_status(&status);
         Ok(status)
     }
 
@@ -345,18 +326,19 @@ impl SpmController for GuardedController {
                 self.state.engagement,
                 Some(Engagement::Engaged | Engagement::Homed)
             );
-            self.moved((result.is_ok() && near).then_some(Engagement::Engaged));
+            self.state
+                .moved((result.is_ok() && near).then_some(Engagement::Engaged));
         }
         result
     }
 
     fn set_position(&mut self, pos: Position, wait: bool) -> Result<()> {
-        self.contact_is_stale();
+        self.state.contact_is_stale();
         self.inner.set_position(pos, wait)
     }
 
     fn scan_action(&mut self, action: ScanAction, direction: ScanDirection) -> Result<()> {
-        self.contact_is_stale();
+        self.state.contact_is_stale();
         self.inner.scan_action(action, direction)
     }
 
@@ -435,6 +417,10 @@ impl SpmController for GuardedController {
 
     fn read_controller(&mut self, id: ControllerId) -> Result<ControllerReading> {
         self.inner.read_controller(id)
+    }
+
+    fn controller_enabled(&mut self, id: ControllerId) -> Result<bool> {
+        self.inner.controller_enabled(id)
     }
 
     fn write_controller(&mut self, id: ControllerId, params: &ControllerParams) -> Result<()> {

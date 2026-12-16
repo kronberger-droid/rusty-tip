@@ -63,6 +63,8 @@ pub enum Feedback {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Engagement {
+    /// On the way to the surface, landed or not.
+    Approaching,
     Engaged,
     /// Backed off by a relative Z home, still within reach of the loop.
     Homed,
@@ -79,6 +81,19 @@ pub enum TipCondition {
     Oxygen,
     /// Needs conditioning.
     Damaged,
+}
+
+/// An error naming the first of the PLL's loops that is off: without both,
+/// the frequency shift is a number without a meaning.
+pub(crate) fn require_pll_loops(controller: &mut dyn SpmController) -> Result<(), SpmError> {
+    for id in PLL_LOOPS {
+        if !controller.controller_enabled(id)? {
+            return Err(SpmError::Workflow(format!(
+                "no frequency shift to go by: the {id} loop is switched off"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The phase-locked loop.
@@ -142,7 +157,13 @@ impl MachineState {
         (self.feedback, self.bias_v, self.scan_running) = (None, None, None);
         (self.pll, self.z_m) = (None, None);
 
-        let feedback = known(read_feedback(controller))?.flatten();
+        let feedback = match known(controller.z_controller_status())? {
+            Some(status) => {
+                self.saw_z_status(&status);
+                known(read_feedback(controller, &status))?.flatten()
+            }
+            None => None,
+        };
         let bias_v = known(controller.get_bias())?;
         let scan_running = known(controller.scan_status())?;
         let pll = match freq_shift {
@@ -157,6 +178,33 @@ impl MachineState {
             self.last_feedback_z_m = z_m;
         }
         Ok(())
+    }
+
+    /// The tip moved, or was told to. A clear reading was of where it stood;
+    /// a suspicion stays until a reading clears it.
+    pub(crate) fn moved(&mut self, engagement: Option<Engagement>) {
+        self.engagement = engagement;
+        self.contact_is_stale();
+    }
+
+    /// [`moved`](Self::moved), to where the height the loop last held says
+    /// nothing about the surface any more.
+    pub(crate) fn moved_away(&mut self, engagement: Option<Engagement>) {
+        self.last_feedback_z_m = None;
+        self.moved(engagement);
+    }
+
+    pub(crate) fn contact_is_stale(&mut self) {
+        if self.contact_suspected == Some(false) {
+            self.contact_suspected = None;
+        }
+    }
+
+    /// A tripped safe-tip has pulled the tip back by itself.
+    pub(crate) fn saw_z_status(&mut self, status: &ZControllerStatus) {
+        if matches!(status, ZControllerStatus::SafeTip) {
+            self.moved_away(Some(Engagement::Withdrawn));
+        }
     }
 
     /// How much nearer to the surface `z_m` is than the last height under
@@ -192,8 +240,11 @@ fn known<T>(read: Result<T, SpmError>) -> Result<Option<T>, SpmError> {
 }
 
 /// `None` while the loop is held or changing over.
-fn read_feedback(controller: &mut dyn SpmController) -> Result<Option<Feedback>, SpmError> {
-    Ok(match controller.z_controller_status()? {
+fn read_feedback(
+    controller: &mut dyn SpmController,
+    status: &ZControllerStatus,
+) -> Result<Option<Feedback>, SpmError> {
+    Ok(match status {
         ZControllerStatus::On => match controller.read_controller(ControllerId::Z)?.params {
             ControllerParams::Z(params) => Some(Feedback::On {
                 input: params.input(),
@@ -217,7 +268,7 @@ fn read_pll(
     let freq_shift_hz = controller.read_signal(freq_shift, true)?;
     let mut loops_on = true;
     for id in PLL_LOOPS {
-        loops_on &= controller.read_controller(id)?.enabled;
+        loops_on &= controller.controller_enabled(id)?;
     }
     Ok(PllState {
         freq_shift_hz,
