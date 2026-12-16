@@ -27,8 +27,10 @@ The loop is off, and the tip moves nearer every few lines until the frequency sh
 Every line is stored with its height.
 A multi-pass version with a fixed offset may follow.
 
-**Judge.**
-After every scan line it answers one question, is this an O tip, with the lines from before the dip in memory.
+**Line classifier.**
+After every scan line it scores the tip, with the lines from before the dip in memory.
+The classifier names its labels and the channels it needs; the routine names the label it goes by and the threshold.
+The pickup needs one label, is this an O tip, and others can follow without a new interface.
 It runs in a process of its own, so a simple score and a trained model can be swapped.
 The transformer of spm-transformer-rs is used if it beats the simple score on the labelled frames, split by session.
 
@@ -55,14 +57,14 @@ Tip preparation and pickup stay separate, and a job joins them.
 
 ## Order
 
-The shared types come first: `machine_state`, `line_judge`, and `z_position`, `set_z_position` and `pll_limit_hz` on the controller.
+The shared types come first: `machine_state`, `line_classifier`, and `z_position`, `set_z_position` and `pll_limit_hz` on the controller.
 Then four parts that can go on side by side:
 
 | Part | What | Touches |
 |---|---|---|
 | A | PLL guard in tip prep, and the rules enforced on every routine | `tip_prep/`, `routine/`, `control/limits.rs` |
 | B | Mock with Cu and O images that change after a dip, and replay of frames from a local folder | `mock_controller` |
-| C | Simple score per line, and the process boundary | `line_judge` |
+| C | Simple score per line, and the process boundary | `line_classifier` |
 | D | Search for Cu frames, then simple score against transformer | spm-transformer-rs, no code here |
 
 Then the pickup routine with its close-up, which needs A and B, and last the job that joins it to tip preparation.
