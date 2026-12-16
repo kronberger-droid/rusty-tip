@@ -3,7 +3,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::action::pll::CenterFreqShift;
-use crate::action::signals::{Measurement, compute_stability_metrics, emit_measurement};
+use crate::action::signals::{
+    Measurement, compute_stability_metrics, emit_measurement, read_batch,
+};
 use crate::action::util::Wait;
 use crate::action::{Action, ActionContext, ActionOutput};
 use crate::controllers::ControllerId;
@@ -359,18 +361,14 @@ impl Action for SettleOnSetpoint {
                 g.setpoint, g.tolerance, g.num_samples
             )));
         }
-        let rate = ctx
-            .controller
-            .stream_rate_hz()
-            .filter(|&hz| hz > 0.0)
-            .unwrap_or(g.sample_rate_hz);
         let start = Instant::now();
         let timeout = Duration::from_millis(g.timeout_ms);
         loop {
             // Fresh samples only: what the loop is doing now, not what the
             // buffer holds from the landing.
             ctx.controller.clear_data_buffer();
-            let samples = ctx.controller.read_signal_samples(g.index, g.num_samples)?;
+            let (samples, rate) =
+                read_batch(ctx.controller, g.index, g.num_samples, g.sample_rate_hz)?;
             let (mean, std_dev, slope_per_sample) = compute_stability_metrics(&samples);
             let drift = slope_per_sample * rate;
             // Magnitudes, since the current's sign follows the bias while a

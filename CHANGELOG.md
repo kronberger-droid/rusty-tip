@@ -13,6 +13,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `GrabScanFrame` still returns the frame as its output.
   An analyzer is called directly, with an `AnalyzerInput` built from that frame, as `cuox-finder` does.
 
+### Fixed
+
+- **A signal off the stream is polled while the stream runs.**
+  A batch read of one (`ReadStableSignal`, `read --samples`) was an error, though the stable read was written to poll it.
+  `read --samples` takes at most 100 samples of a polled signal.
+- **The drift of a polled signal is judged at the rate it was polled at.**
+  The stable read and the landing gate used the stream's rate, or the configured one, which overstates the drift by however much slower polling is and fails a steady signal.
+
 ## [0.5.0] - 2026-11-11
 
 The first release of the v2 line that has run on a real microscope: it was validated over a two-week machine session.

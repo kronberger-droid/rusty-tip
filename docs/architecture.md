@@ -90,7 +90,7 @@ sequenceDiagram
 ```
 
 Signal names, Nanonis indices and stream columns are joined in the `SignalRegistry` (`src/signal_registry.rs`): a routine asks for `"freq shift"` and gets a `SignalIndex`, and the controller knows which stream column carries it.
-When there is no stream at all (a controller built without `start_streaming`), the same calls fall back to polling over the command connection.
+A signal that is not on the stream, or any signal when there is no stream at all (a controller built without `start_streaming`), is polled over the command connection by the same calls, and its drift is judged at the rate the polling reached.
 
 ## Where the log comes from
 

@@ -45,7 +45,7 @@ use parking_lot::Mutex;
 
 use nanonis_rs::motor::MotorGroup;
 
-use crate::action::signals::compute_stability_metrics;
+use crate::action::signals::{MAX_POLLED_SAMPLES, compute_stability_metrics};
 use crate::config::{AppConfig, NanonisConfig, TcpChannelMapping};
 use crate::event::{ChannelForwarder, Event, EventBus, EventEmitter, FileLogger, Observer};
 use crate::experiment_log::{ControllerFacts, LogEvent, RunHeader, ToolSchema};
@@ -642,12 +642,26 @@ impl Session {
                         .collect())
                 }
                 Some(n) => {
-                    // All signals over the same stretch of the stream, so
+                    // Streamed signals over the same stretch of the stream, so
                     // the readings are of one moment and the read lasts as
                     // long as one signal's would.
                     let indices: Vec<SignalIndex> =
                         signals.iter().map(|s| s.signal_index()).collect();
-                    let columns = controller.read_signals_samples(&indices, n)?;
+                    let columns = if indices.iter().all(|&i| controller.streams_signal(i)) {
+                        controller.read_signals_samples(&indices, n)?
+                    } else {
+                        // One after another, and a polled one no longer than
+                        // its round trips allow a caller to wait for.
+                        let mut columns = Vec::with_capacity(indices.len());
+                        for &index in &indices {
+                            let n = match controller.streams_signal(index) {
+                                true => n,
+                                false => n.min(MAX_POLLED_SAMPLES),
+                            };
+                            columns.push(controller.read_signal_samples(index, n)?);
+                        }
+                        columns
+                    };
                     Ok(names
                         .iter()
                         .zip(&signals)

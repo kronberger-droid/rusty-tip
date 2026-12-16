@@ -140,8 +140,7 @@ When none reads stable, it depends on why:
 - Only noisy readings mean a bad tip, so the method's hardest pulse fires once and the tip moves on.
   A second round of noisy sites stops the run.
 
-With the stream running, the signal has to be on it: a stable read of any other signal is an error.
-Without a stream every sample is polled, one round trip each, so a batch is capped at 100 samples whatever the duration asks for.
+A signal off the stream, or any signal without one, is polled, one round trip each, so a batch is capped at 100 samples whatever the duration asks for.
 
 `read_timeout_secs` is still accepted so v1-era configs parse, but the read path ignores it: a read is bounded by `read_retry_count`.
 
