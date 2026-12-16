@@ -99,7 +99,7 @@ pub enum Outcome {
     StoppedByUser,
     /// The cycle budget ran out first.
     CycleLimit(usize),
-    /// The time budget ran out first.
+    /// The time budget ran out first, the routine's own or the run's.
     TimedOut(Duration),
     /// The routine ended by itself without reaching its goal, for this
     /// reason.
@@ -202,6 +202,16 @@ impl Default for RunSetup {
 }
 
 impl Outcome {
+    /// The ending behind an error of [`ShutdownFlag::check`], and `None` for
+    /// any other error.
+    pub(crate) fn of_stop(error: &SpmError) -> Option<Self> {
+        match error {
+            SpmError::ShutdownRequested => Some(Self::StoppedByUser),
+            SpmError::RunLimit(limit) => Some(Self::TimedOut(*limit)),
+            _ => None,
+        }
+    }
+
     /// The outcome as the log spells it (`completed`, `stopped_by_user`,
     /// `cycle_limit`, `timed_out`, `not_reached`), with the detail it carries.
     pub fn log_name(&self) -> (&'static str, Option<String>) {
@@ -227,7 +237,8 @@ pub trait Routine {
     ///
     /// Return `Err(SpmError::ShutdownRequested)` freely from anywhere inside
     /// (it is what `rt.settle` and `rt.check_shutdown` produce); the harness
-    /// converts it to `Ok(Outcome::StoppedByUser)`.
+    /// converts it to `Ok(Outcome::StoppedByUser)`, and `SpmError::RunLimit`,
+    /// from the same two, to `Ok(Outcome::TimedOut)`.
     fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError>;
 
     /// What has to hold before `run`, and is checked before anything is
@@ -259,7 +270,8 @@ pub trait Routine {
 /// [`ExitPolicy`] says (best effort, logged on failure), dumps the stream
 /// buffer into the log, restores safe-tip and calls `teardown()`, so an
 /// error mid-routine never leaves the tip engaged on the surface. A shutdown
-/// request surfaces as `Ok(Outcome::StoppedByUser)`, never as an error.
+/// request surfaces as `Ok(Outcome::StoppedByUser)`, never as an error, and
+/// a time limit on `shutdown` as `Ok(Outcome::TimedOut)`.
 ///
 /// While the routine runs, the [rules](crate::rules) are enforced: a command
 /// one of them refuses is not sent, and comes back as
@@ -381,8 +393,8 @@ pub fn run_routine(
     log::info!("Cleanup complete");
 
     let caught = caught.map(|r| match r {
-        Err(SpmError::ShutdownRequested) => Ok(Outcome::StoppedByUser),
-        other => other,
+        Err(e) => Outcome::of_stop(&e).ok_or(e),
+        ok => ok,
     });
     let (outcome, detail) = match &caught {
         Ok(Ok(outcome)) => outcome.log_name(),

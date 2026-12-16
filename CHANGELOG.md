@@ -50,7 +50,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   Wrap yours with `GuardedController::new(Box::new(controller))`; a job or routine that calls the controller directly has to import `SpmController`.
 - **Breaking (library):** `MachineState::pll` is now `pll_on`, and `PllState` and `Requirement::PllOk` are gone; a routine that also needs the frequency shift off the limit asks for `PllOn` and `NoContact`.
 - **Breaking (library):** `MachineState::refresh` takes only the controller, and `Engagement` has two new variants, `Approaching` and `Homed`.
-- **Breaking (library):** `SpmError` has two new variants, `Refused` and `NotReady`.
+- **Breaking (library):** `SpmError` has three new variants, `Refused`, `NotReady` and `RunLimit`.
+- **A time limit for a whole run.**
+  `ShutdownFlag::with_deadline` returns a flag that also stops when the time is up, and shares stop requests with the one it was made from.
+  Handed to several routines in turn it bounds them together, where `max_duration_secs` bounds only tip prep.
+  It is seen wherever a stop request is, also in the middle of a cycle, and the routine ends as `Outcome::TimedOut`.
 - **The mock can show the tip in its scans.**
   `MockControllerBuilder::surface` puts a Cu(110) surface with CuOx bands under the tip, and the scan advances by a line with every `scan_wait_end_of_line`.
   How the bands look depends on whether the tip is clean, carries an O atom or is damaged, and the tip can change in the middle of a scan.
