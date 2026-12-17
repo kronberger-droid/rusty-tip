@@ -346,9 +346,10 @@ fn every_limit_it_would_run_into_is_known_beforehand() {
         pickup.check_limits(&controller).is_ok()
     };
     assert!(allowed(enough.clone()));
-    let too_tight: [fn(&mut Limits); 5] = [
+    let too_tight: [fn(&mut Limits); 6] = [
         |l| l.max_dip_m = Some(700e-12),
         |l| l.max_bias_v = Some(0.1),
+        |l| l.min_bias_v = Some(0.3),
         |l| l.max_pulse_v = Some(0.1),
         |l| l.z_setpoint = Some([1e-12, 50e-12]),
         |l| l.max_coarse_steps = Some(2),

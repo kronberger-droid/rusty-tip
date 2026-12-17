@@ -389,15 +389,10 @@ impl GuardedController {
     }
 
     /// Whether `command` stays inside the [`Limits`], without a look at the
-    /// machine. A dip is taken to start from where the loop holds the tip.
+    /// machine. The loop is taken to be on, and to go by the current unless it
+    /// is known not to. A dip is taken to start from where it holds the tip.
     pub fn within_limits(&self, command: Command) -> Result<()> {
-        let limits = RuleSet::new(vec![
-            Box::new(self.limits.clone()),
-            Box::new(rules::DipLimit {
-                max_m: self.limits.max_dip_m,
-                toward: self.toward(),
-            }),
-        ]);
+        let limits = RuleSet::new(rules::bounds(&self.limits, self.toward()));
         let mut state = self.state.clone();
         state.feedback = Some(Feedback::On);
         Ok(limits.check(&command, &state)?)
