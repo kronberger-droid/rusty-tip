@@ -1,0 +1,91 @@
+# One tip, unattended: tip preparation, then a dip into the CuOx rows, and back
+# to tip preparation for as long as the tip needs it. Run it with
+#
+#   o-tip --config configs/o_tip.toml
+#
+# from the folder this repository is in, since limits_file is relative to it.
+
+[nanonis]
+host_ip = "127.0.0.1"
+control_ports = [6501, 6502, 6503, 6504]
+
+# Be careful these files must exist on the host machine
+# layout_file = "./examples/layout_tip-prep.lyt"
+# settings_file = "./examples/settings_tip-prep.ini"
+
+[data_acquisition]
+data_port = 6590
+sample_rate = 1000
+
+[experiment_logging]
+enabled = true
+output_path = "./experiments"
+
+[console]
+verbosity = "info"
+
+[safety]
+limits_file = "./configs/limits/o_tip.toml"
+# Which way Z goes as the tip nears the surface. Check it in the first approach:
+# with the wrong one a dip goes the other way.
+z_toward_surface = "decreasing"
+
+[o_tip]
+# Rounds of tip preparation and pickup before giving up
+max_rounds = 10
+
+# Time limit for the whole job in seconds (unlimited if not set)
+max_duration_secs = 43200
+
+[pickup]
+# Bias and current for the scans and the dips
+bias_v = -0.2
+z_setpoint_a = 100e-12
+
+# Scan to find the rows on, and to check the tip on
+scan_size_m = 20e-9
+scan_pixels = 256
+
+# A dip goes this far past the height the loop holds. Every miss goes deeper,
+# up to the limit, and a bit further along the band.
+first_depth_m = 400e-12
+deeper_by_m = 100e-12
+max_depth_m = 800e-12
+step_along_m = 1e-9
+
+# Change of the frequency shift from which a dip has done something (in Hz).
+# A guess, until there are real ones.
+min_change_hz = 0.2
+
+# Mean frequency shift of the scan after the dip, for a tip that passes (in Hz)
+freq_shift_bounds = [-5.0, -0.3]
+
+# From here on as in tip_prep_with_stability.toml, which explains every field.
+[tip_prep]
+sharp_tip_bounds = [-1.5, 0.0]
+# These two count for each tip preparation of the job
+max_cycles = 10000
+max_duration_secs = 12000
+
+[tip_prep.stability]
+check_stability = true
+stable_tip_allowed_change = 0.4
+bias_range = [0.2, 2.0]
+bias_steps = 1000
+step_period_ms = 200
+polarity_mode = "both"
+scan_speed_m_s = 5e-9
+
+[pulse_method]
+type = "linear"
+voltage_bounds = [2.0, 7.0]
+linear_clamp = [-20.0, 0.0]
+polarity = "positive"
+
+[pulse_method.random_polarity_switch]
+enabled = true
+switch_every_n_pulses = 5
+
+[[tcp_channel_mapping]]
+nanonis_index = 76  # Frequency shift
+tcp_channel = 19 # use 21 - demo-mode and 19 - LT 

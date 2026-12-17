@@ -289,6 +289,38 @@
       }
     },
     {
+      "kind": "routine/finished",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One routine of a job that runs several is over. The outcome and the\ndetail are spelled as in `run_finished`.",
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "routine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "routine",
+          "outcome",
+          "duration_s"
+        ],
+        "title": "FinishedEvent",
+        "type": "object"
+      }
+    },
+    {
       "kind": "routine/stream_dump",
       "schema": {
         "$defs": {

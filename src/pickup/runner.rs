@@ -14,7 +14,7 @@ use crate::action::signals::StableRead;
 use crate::analyzer::rows::RowFinder;
 use crate::config::AppConfig;
 use crate::event::Event;
-use crate::guarded::ShiftJudge;
+use crate::guarded::{GuardedController, ShiftJudge};
 use crate::machine_state::{Command, Requirement, TipCondition};
 use crate::routine::{
     DipSpec, LandingGate, Outcome, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
@@ -44,10 +44,10 @@ impl PickupSignals {
 }
 
 /// The pickup routine, see [`crate::pickup`].
-pub struct Pickup {
+pub struct Pickup<'a> {
     config: PickupConfig,
     signals: PickupSignals,
-    finder: Box<dyn RowFinder>,
+    finder: &'a dyn RowFinder,
     read_spec: StableReadSpec,
     landing: LandingGate,
     safe_tip_threshold_a: f64,
@@ -58,14 +58,14 @@ pub struct Pickup {
     end: Option<PickupEnd>,
 }
 
-impl Pickup {
+impl<'a> Pickup<'a> {
     /// `app` says how to approach and what a stable reading is, the same as
     /// for tip prep.
     pub fn new(
         app: &AppConfig,
         config: PickupConfig,
         signals: PickupSignals,
-        finder: Box<dyn RowFinder>,
+        finder: &'a dyn RowFinder,
     ) -> Result<Self, SpmError> {
         config.validate().map_err(SpmError::Workflow)?;
         Ok(Self {
@@ -88,22 +88,72 @@ impl Pickup {
         self.end
     }
 
-    /// Land, and check what the run is bound to need later.
+    /// Whether the controller's limits allow what the pickup is set to do, for
+    /// a job to ask before it does anything else. The run asks as well.
+    pub fn check_limits(&self, controller: &GuardedController) -> Result<(), SpmError> {
+        let config = &self.config;
+        controller.within_limits(Command::SetBias {
+            volts: config.bias_v,
+        })?;
+        controller.within_limits(Command::SetZSetpoint {
+            setpoint: config.z_setpoint_a,
+        })?;
+        if config.max_areas > 1 {
+            let [x, y] = config.area_steps.map(i32::from);
+            controller.within_limits(Command::CoarseMove { x, y, z: 0 })?;
+        }
+        controller.within_limits(Command::Dip {
+            depth_m: config.max_depth_m,
+            peak_bias_v: config.bias_v,
+        })
+    }
+
+    /// Check what the run is bound to need later, and land.
     fn prepare(&mut self, rt: &mut Rt) -> Result<(), SpmError> {
+        self.check_limits(rt.controller())?;
         self.judge = ShiftJudge::read(rt.controller())?;
         rt.bias()?.set(self.config.bias_v)?;
         rt.z()?.set_setpoint(self.config.z_setpoint_a)?;
         rt.z()?
-            .calibrated_approach_within(self.approach_timeout, Some(self.landing.clone()))?;
+            .calibrated_approach_within(self.approach_timeout, Some(self.landing.clone()))
+    }
 
-        // So that limits too tight for the dips end the run now.
-        rt.controller().ask(Command::Dip {
-            depth_m: self.config.max_depth_m,
-            peak_bias_v: self.config.bias_v,
-        })?;
+    /// From state to state until one ends it.
+    fn go(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError> {
+        let limit = self.config.max_duration_secs.map(Duration::from_secs);
+        let mut steps = rt.cycles(None, limit);
+        let mut state = State::Overview { area: 0 };
+        while steps.next().is_some() {
+            rt.emit(Event::typed(&StateEvent { state }));
+            let seen = self.perform(state, rt)?;
+            log::info!("{state:?}: {seen:?}");
+            match next(state, seen, &self.config) {
+                Step::Go(to) => state = to,
+                Step::End(end) => {
+                    log::info!("Pickup over: {}", end.reason());
+                    rt.emit(Event::typed(&EndEvent {
+                        end,
+                        needs_tip_prep: end.needs_tip_prep(),
+                    }));
+                    self.end = Some(end);
+                    // A tip that passed may carry an O atom or not, so
+                    // nothing is claimed about it.
+                    if matches!(end, PickupEnd::Contact | PickupEnd::OutOfRange) {
+                        rt.controller().set_tip(TipCondition::Damaged);
+                    }
+                    return Ok(match end {
+                        PickupEnd::Passed => Outcome::Completed,
+                        missed => Outcome::NotReached(missed.reason()),
+                    });
+                }
+            }
+        }
+        Ok(steps.outcome())
+    }
 
+    /// Scan a square of the configured size around where the frame is.
+    fn set_scan(&self, rt: &mut Rt, frame: ScanFrame) -> Result<(), SpmError> {
         let size_m = self.config.scan_size_m as f32;
-        let frame = rt.scan()?.frame()?;
         rt.scan()?.set_frame(ScanFrame {
             width_m: size_m,
             height_m: size_m,
@@ -249,7 +299,7 @@ fn mean(image: &[Vec<f32>]) -> f64 {
     scanned.map(|v| f64::from(*v)).sum::<f64>() / count as f64
 }
 
-impl Routine for Pickup {
+impl Routine for Pickup<'_> {
     fn name(&self) -> &str {
         "pickup"
     }
@@ -277,34 +327,18 @@ impl Routine for Pickup {
     fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError> {
         self.end = None;
         self.prepare(rt)?;
-        let limit = self.config.max_duration_secs.map(Duration::from_secs);
-        let mut steps = rt.cycles(None, limit);
-        let mut state = State::Overview { area: 0 };
-        while steps.next().is_some() {
-            rt.emit(Event::typed(&StateEvent { state }));
-            let seen = self.perform(state, rt)?;
-            log::info!("{state:?}: {seen:?}");
-            match next(state, seen, &self.config) {
-                Step::Go(to) => state = to,
-                Step::End(end) => {
-                    log::info!("Pickup over: {}", end.reason());
-                    rt.emit(Event::typed(&EndEvent {
-                        end,
-                        needs_tip_prep: end.needs_tip_prep(),
-                    }));
-                    self.end = Some(end);
-                    // A tip that passed may carry an O atom or not, so
-                    // nothing is claimed about it.
-                    if matches!(end, PickupEnd::Contact | PickupEnd::OutOfRange) {
-                        rt.controller().set_tip(TipCondition::Damaged);
-                    }
-                    return Ok(match end {
-                        PickupEnd::Passed => Outcome::Completed,
-                        missed => Outcome::NotReached(missed.reason()),
-                    });
-                }
-            }
-        }
-        Ok(steps.outcome())
+        // The operator's, put back afterwards: tip prep scans with them too.
+        let frame = rt.scan()?.frame()?;
+        let buffer = rt.scan()?.buffer()?;
+        rt.guarded(
+            |rt| {
+                self.set_scan(rt, frame)?;
+                self.go(rt)
+            },
+            |rt| {
+                rt.scan()?.set_frame(frame)?;
+                rt.scan()?.set_buffer(&buffer)
+            },
+        )
     }
 }

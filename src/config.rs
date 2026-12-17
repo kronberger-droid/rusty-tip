@@ -1,5 +1,6 @@
 use config::{Config, ConfigError, Environment, File};
 use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -633,6 +634,13 @@ impl Default for TipPrepConfig {
 ///
 /// Returns an error if the file does not exist or is invalid.
 pub fn load_config(config_path: &Path) -> Result<AppConfig, ConfigError> {
+    let app_config: AppConfig = read_config(config_path)?;
+    app_config.validate()?;
+    Ok(app_config)
+}
+
+/// A config file with the `RUSTY_TIP__` environment over it, as `T`.
+pub(crate) fn read_config<T: DeserializeOwned>(config_path: &Path) -> Result<T, ConfigError> {
     let mut builder = Config::builder();
 
     if config_path.exists() {
@@ -650,10 +658,7 @@ pub fn load_config(config_path: &Path) -> Result<AppConfig, ConfigError> {
             .try_parsing(true),
     );
 
-    let config = builder.build()?;
-    let app_config = config.try_deserialize::<AppConfig>()?;
-    app_config.validate()?;
-    Ok(app_config)
+    builder.build()?.try_deserialize()
 }
 
 /// Load configuration with optional path and fallback behavior.
