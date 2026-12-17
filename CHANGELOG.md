@@ -111,6 +111,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Nanonis: a scan speed is put back as it was.**
+  "Keep constant" is numbered one higher for setting than for reading, and the value read was sent back as it is, so a "time per line" became "linear speed" and a "linear speed" was not restored at all.
+  This hit the stability sweep, the pickup and saved operating points.
 - **The step home retracts where Z grows toward the surface too.**
   With `z_toward_surface = "increasing"` it was still +50 nm, which on such a machine goes into the surface, and the guard took it for backing off.
   The same goes for backing off from contact.

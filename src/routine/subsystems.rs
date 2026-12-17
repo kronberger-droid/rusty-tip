@@ -481,7 +481,7 @@ impl Scan<'_, '_> {
         self.speed_set(ScanConfig {
             forward_linear_speed_m_s: m_s as f32,
             backward_linear_speed_m_s: m_s as f32,
-            keep_parameter_constant: 1,
+            keep_parameter_constant: 0,
             ..before
         })?;
         Ok(before)
