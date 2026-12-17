@@ -1,9 +1,8 @@
-//! Scan lines as a classifier gets them, read off a running scan.
+//! Scan lines read off a running scan.
 
 use std::time::Duration;
 
-use rusty_tip::line_classifier::ScanLine;
-use rusty_tip::line_reader::LineReader;
+use rusty_tip::line_reader::{LineReader, ScanLine};
 use rusty_tip::mock_controller::{MockController, SurfaceScenario};
 use rusty_tip::spm_controller::{ScanBuffer, SpmController};
 use rusty_tip::{
@@ -93,7 +92,7 @@ fn every_line_comes_once_in_the_order_scanned() {
     }
 }
 
-/// Line ends pass while a classifier is thinking; the lines must not.
+/// Line ends pass while the caller is busy; the lines must not.
 #[test]
 fn lines_missed_while_busy_come_with_the_next() {
     let mut mock = mock();
