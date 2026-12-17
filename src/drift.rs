@@ -338,7 +338,7 @@ mod tests {
         events
             .iter()
             .filter_map(|e| match e {
-                Event::Custom { kind, .. } => Some(kind.clone()),
+                Event::Custom { kind, .. } if kind.starts_with("drift/") => Some(kind.clone()),
                 _ => None,
             })
             .collect()

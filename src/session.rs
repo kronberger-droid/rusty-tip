@@ -36,7 +36,6 @@ use std::fs;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -53,7 +52,9 @@ use crate::guarded::GuardedController;
 use crate::limits::Limits;
 use crate::mock_controller::{MockController, models};
 use crate::nanonis_controller::{CoarseMotor, NanonisController, NanonisSetupConfig, StreamSetup};
-use crate::routine::{LayoutLoadedEvent, Outcome, SettingsLoadedEvent, panic_message};
+use crate::routine::{
+    LayoutLoadedEvent, Outcome, SettingsLoadedEvent, closing_the_log, panic_message,
+};
 use crate::shutdown::ShutdownFlag;
 use crate::signal_registry::{SignalIndex, SignalRegistry};
 use crate::spm_controller::{Capability, SpmController, StreamSnapshot};
@@ -325,7 +326,7 @@ impl SessionStatus {
 ///
 /// A job that is not a routine gets the bare controller and is responsible
 /// for its own cleanup. Either way the session writes `run_started` before
-/// and, if the job did not (routines do), `run_finished` after.
+/// and `run_finished` after.
 pub trait Job: Send {
     /// Short identifier: the log file name starts with it.
     fn name(&self) -> &str;
@@ -737,9 +738,9 @@ impl Session {
     ///
     /// Opens the job's log (when the session has a log directory), writes
     /// `run_started` with the job's schema, config and the controller facts,
-    /// runs the job with `observers` also attached, and writes `run_finished`
-    /// if the job did not. A panic inside the job is caught and reported as
-    /// an error; the connection stays usable unless the controller reports
+    /// runs the job with `observers` also attached, and writes
+    /// `run_finished`. A panic inside the job is caught and reported as an
+    /// error; the connection stays usable unless the controller reports
     /// itself poisoned afterwards.
     pub fn run(
         &mut self,
@@ -749,11 +750,8 @@ impl Session {
     ) -> Result<Outcome, SpmError> {
         let log_dir = self.log_dir.clone();
         let conn = self.connected_mut()?;
-        let started = Instant::now();
 
         let mut events = EventBus::new();
-        let finished = Arc::new(FinishedFlag::default());
-        events.add_observer(Box::new(Arc::clone(&finished)));
         let loads = Arc::new(LoadWatcher::default());
         events.add_observer(Box::new(Arc::clone(&loads)));
         if let Some(dir) = log_dir {
@@ -777,16 +775,16 @@ impl Session {
         // Between jobs the instrument is the operator's.
         conn.controller.forget();
         let name = job.name().to_string();
-        // AssertUnwindSafe: after a panic the job is not touched again, and
-        // the controller's own harness has already restored the hardware.
-        let caught = panic::catch_unwind(AssertUnwindSafe(|| {
+        // After a panic the job is not touched again, and the controller's
+        // own harness has already restored the hardware.
+        let caught = closing_the_log(&events, || {
             job.run(JobCx {
                 controller: &mut conn.controller,
                 registry: &conn.registry,
                 events: &events,
                 shutdown,
             })
-        }));
+        });
         let result = match caught {
             Ok(result) => result,
             Err(payload) => {
@@ -797,14 +795,6 @@ impl Session {
                 )))
             }
         };
-
-        if !finished.seen() {
-            let (outcome, detail) = match &result {
-                Ok(outcome) => outcome.log_name(),
-                Err(e) => ("error", Some(e.to_string())),
-            };
-            events.emit(Event::run_finished(outcome, detail, started.elapsed()));
-        }
 
         // A load during the run moved the controller's state for good.
         let (layout, settings) = loads.take();
@@ -880,25 +870,6 @@ fn log_path(dir: &Path, job: &str) -> std::io::Result<PathBuf> {
         "{job}_{}.jsonl",
         chrono::Utc::now().format("%Y%m%d_%H%M%S")
     )))
-}
-
-/// Notices whether a `run_finished` went through the bus, so the session
-/// closes a log the job left open without doubling one the job closed.
-#[derive(Default)]
-struct FinishedFlag(AtomicBool);
-
-impl FinishedFlag {
-    fn seen(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-impl Observer for Arc<FinishedFlag> {
-    fn on_event(&self, event: &Event) {
-        if matches!(event, Event::RunFinished { .. }) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
 }
 
 /// Picks the preset loads a job reports out of its event stream.

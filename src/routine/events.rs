@@ -30,8 +30,8 @@ impl LogEvent for PanickedEvent {
     const KIND: &'static str = "routine/panicked";
 }
 
-/// One routine of a job that runs several is over. The outcome and the
-/// detail are spelled as in `run_finished`.
+/// A routine is over. The outcome and the detail are spelled as in
+/// `run_finished`, which is for the whole job.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct FinishedEvent {
     pub routine: String,

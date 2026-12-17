@@ -132,9 +132,9 @@ flowchart TB
     start(["run_routine"]) --> prepare["controller.prepare()"]
     prepare -- fails --> errPrep(["Err, nothing touched"])
     prepare --> ready{"requires()<br/>all met?"}
-    ready -- no --> notReady["teardown,<br/>run_finished: error"] --> errReady(["Err(NotReady), nothing touched"])
+    ready -- no --> notReady["teardown,<br/>routine/finished: error"] --> errReady(["Err(NotReady), nothing touched"])
     ready -- yes --> setup["apply RunSetup<br/>Z home, safe-tip<br/>(old safe-tip state saved)"]
-    setup -- fails --> undo["restore safe-tip,<br/>teardown,<br/>run_finished: error"] --> errSetup(["Err, body never ran"])
+    setup -- fails --> undo["restore safe-tip,<br/>teardown,<br/>routine/finished: error"] --> errSetup(["Err, body never ran"])
     setup --> body["routine.run(&mut rt)<br/>(panics caught)"]
     body --> cleanup
     subgraph cleanup ["cleanup: always, best effort"]
@@ -144,7 +144,7 @@ flowchart TB
         dump --> restore["restore safe-tip"]
         restore --> teardown["controller.teardown()"]
     end
-    cleanup --> finished["run_finished:<br/>outcome, error or panicked"]
+    cleanup --> finished["routine/finished:<br/>outcome, error or panicked"]
     finished --> result{"body ended in"}
     result -- "Ok(outcome)" --> ok(["Ok(outcome)"])
     result -- "ShutdownRequested" --> stopped(["Ok(StoppedByUser)"])
@@ -197,7 +197,7 @@ ToolSchema::new("my_tool")
     .including(rusty_tip::routine::log_schema())
 ```
 
-The harness's own kinds are `routine/cleanup_failed`, `routine/panicked`, `routine/stream_dump`, `routine/settings_loaded` and `routine/layout_loaded`.
+The harness's own kinds are `routine/cleanup_failed`, `routine/panicked`, `routine/stream_dump`, `routine/settings_loaded`, `routine/layout_loaded` and `routine/finished`.
 `tip_prep::log_schema()` in `src/tip_prep/events.rs` is the worked example; the log format itself is in [experiment-log.md](experiment-log.md).
 
 ## What is known about the tip
@@ -244,7 +244,7 @@ A session takes the contact check and the limits from the config's `[safety]`; w
 ## Sessions and jobs
 
 `rusty_tip::session::Session` is one connection hosting many runs: connect once (layout and settings files loaded, signal registry built, data stream started), run `Job`s against it one at a time, disconnect at the end.
-Each job gets its own JSONL log with a `run_started` header built from the job's schema, config and the controller facts, and `run_finished` if the job did not write one itself.
+Each job gets its own JSONL log with a `run_started` header built from the job's schema, config and the controller facts, and `run_finished` at its end.
 A job that is a routine is a few lines:
 
 ```rust
@@ -262,7 +262,7 @@ impl Job for TipPrepJob {
 }
 ```
 
-A job that runs several routines calls `run_part` for each instead, since `run_finished` is for the whole job.
+A job can run several routines in turn: each ends with `routine/finished` in the log, and `run_finished` is for the whole job.
 What is known about the tip carries over from one to the next, so a routine that requires a sharp tip can follow tip prep.
 `o_tip::OTipJob` (`src/o_tip/mod.rs`) is the example.
 

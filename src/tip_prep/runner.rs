@@ -13,7 +13,7 @@ use crate::machine_state::{
 };
 use crate::routine::{
     Cycles, ExitPolicy, LandingGate, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
-    StableReadSpec, ZHome, run_routine,
+    StableReadSpec, ZHome, closing_the_log, run_routine,
 };
 use crate::shutdown::ShutdownFlag;
 use crate::signal_registry::{SignalIndex, SignalRegistry};
@@ -67,7 +67,8 @@ impl TipPrepSignals {
 ///
 /// Convenience wrapper that builds a [`TipPrep`] routine and hands it to
 /// [`run_routine`], which owns the run (prepare, Z home and safe-tip,
-/// withdraw and retract on exit, teardown). The controller is consumed:
+/// withdraw and retract on exit, teardown). It ends the log with
+/// `run_finished`, which a session does for a job. The controller is consumed:
 /// dropping it at the end is what stops the data stream. To run tip prep as
 /// one of several routines on a persistent connection, build the
 /// [`TipPrep`] yourself and call [`run_routine`] with a borrowed controller.
@@ -86,9 +87,12 @@ pub fn run_tip_prep(
         current,
     } = params;
     let mut controller = GuardedController::new(controller);
-    controller.configure(&config.safety, Some(freq_shift), Some(current))?;
     let mut routine = TipPrep::new(config, freq_shift, current);
-    run_routine(&mut controller, events, shutdown, &mut routine)
+    closing_the_log(events, || {
+        controller.configure(&config.safety, Some(freq_shift), Some(current))?;
+        run_routine(&mut controller, events, shutdown, &mut routine)
+    })
+    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
 }
 
 // ============================================================================
