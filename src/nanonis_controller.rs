@@ -1344,10 +1344,11 @@ impl SpmController for NanonisController {
         Ok(self.client.pll_freq_shift_auto_center(1)?)
     }
 
-    /// `PLL.FreqRangeGet`, taken as the range to either side of the centre.
-    /// Not checked against an instrument yet.
+    /// Half of `PLL.FreqRangeGet`, which is the whole width: it reads
+    /// 152.59 Hz on the demo, and shifts at the limit read ±76.29 Hz on the
+    /// instrument.
     fn pll_limit_hz(&mut self) -> Result<f64> {
-        Ok(f64::from(self.client.pll_freq_range_get(1)?))
+        Ok(f64::from(self.client.pll_freq_range_get(1)?) / 2.0)
     }
 
     // -- Safe Tip --
