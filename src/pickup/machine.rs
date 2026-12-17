@@ -151,7 +151,7 @@ mod tests {
             deeper_by_m: 100e-12,
             max_depth_m: 500e-12,
             min_change_hz: 0.2,
-            freq_shift_bounds: [-5.0, -0.3],
+            freq_shift_bounds: [-5.0, 0.0],
             ..PickupConfig::default()
         }
     }

@@ -173,7 +173,7 @@ fn a_tip_no_dip_changes_is_pulsed_once_more() {
 fn a_tip_out_of_range_is_pulsed_even_if_tip_prep_finds_it_sharp() {
     let mut config = config();
     config.app.tip_prep.sharp_tip_bounds = [-5.0, 0.0];
-    config.pickup.freq_shift_bounds = [-1.5, -0.3];
+    config.pickup.freq_shift_bounds = [-1.5, 0.0];
     let picks_up = DipRules {
         pickup: DipOdds::always(1.0),
         ..inert()
