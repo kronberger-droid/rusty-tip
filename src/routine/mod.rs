@@ -137,7 +137,7 @@ impl Default for ExitPolicy {
 pub struct ZHome {
     pub mode: ZHomeMode,
     /// Home position in metres. With `Relative` mode this is how far the tip
-    /// backs off from the surface when homed.
+    /// backs off from the surface when homed, positive whichever way Z counts.
     pub position_m: f64,
 }
 
