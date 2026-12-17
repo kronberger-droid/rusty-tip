@@ -15,7 +15,7 @@ use crate::analyzer::rows::{Band, RowFinder};
 use crate::config::AppConfig;
 use crate::event::Event;
 use crate::guarded::{GuardedController, ShiftJudge};
-use crate::machine_state::{Command, Requirement, TipCondition};
+use crate::machine_state::{Command, Requirement, TipCondition, TowardSurface};
 use crate::routine::{
     DipSpec, LandingGate, Outcome, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
     StableReadSpec,
@@ -224,7 +224,11 @@ impl<'a> Pickup<'a> {
 
     /// The bands in the latest scan.
     fn find_bands(&self, rt: &mut Rt) -> Result<Found, SpmError> {
-        let z = rt.scan()?.grab(self.signals.z, true)?;
+        let mut z = rt.scan()?.grab(self.signals.z, true)?;
+        // Upside down, the Cu between two bands would look like one.
+        if rt.controller().toward() == TowardSurface::Increasing {
+            z.iter_mut().flatten().for_each(|z| *z = -*z);
+        }
         let frame = rt.scan()?.frame()?;
         let pixels = (z.first().map_or(0, Vec::len), z.len());
         let m_per_px = f64::from(frame.width_m) / pixels.0.max(1) as f64;

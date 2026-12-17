@@ -28,6 +28,8 @@ pub enum MaskPixel {
 pub struct RowRegion {
     /// Centre in pixels, `(row, column)`.
     pub centre_px: (f64, f64),
+    /// Both ends of the straight line closest to its middle, as `centre_px`.
+    pub middle_px: [(f64, f64); 2],
     pub width_nm: f64,
     pub length_nm: f64,
     /// How far it lies below the bare Cu beside it.
@@ -323,9 +325,12 @@ impl CuoxMaskFinder {
         depth: &[f64],
     ) -> Option<RowRegion> {
         let n = cells.len() as f64;
-        let mut lines: HashMap<usize, usize> = HashMap::new();
+        // Cells of each line across the row, and the sum of their places in it.
+        let mut lines: HashMap<usize, (f64, f64)> = HashMap::new();
         for c in cells {
-            *lines.entry(c / grid.n_across).or_default() += 1;
+            let line = lines.entry(c / grid.n_across).or_default();
+            line.0 += 1.0;
+            line.1 += (c % grid.n_across) as f64;
         }
         let length_nm = lines.len() as f64 * grid.step_nm;
         let width_nm = n * grid.step_nm / lines.len() as f64;
@@ -343,8 +348,23 @@ impl CuoxMaskFinder {
                 u + (c % grid.n_across) as f64 / n,
             )
         });
+        // A bent row, or one a little off the common angle, has its middle
+        // elsewhere than on a line through the centre at that angle.
+        let middles = || lines.iter().map(|(&t, (n, u))| (t as f64, u / n));
+        let count = lines.len() as f64;
+        let mean_t = middles().map(|(t, _)| t).sum::<f64>() / count;
+        let mean_u = middles().map(|(_, u)| u).sum::<f64>() / count;
+        let var = middles().map(|(t, _)| (t - mean_t).powi(2)).sum::<f64>();
+        let slope = middles()
+            .map(|(t, u)| (t - mean_t) * (u - mean_u))
+            .sum::<f64>()
+            / var.max(1.0);
+        let end = |t: f64| grid.to_pixel(frame, t, mean_u + slope * (t - mean_t));
+        let first = middles().map(|(t, _)| t).fold(f64::INFINITY, f64::min);
+        let last = middles().map(|(t, _)| t).fold(0.0, f64::max);
         fits.then(|| RowRegion {
             centre_px: grid.to_pixel(frame, t, u),
+            middle_px: [end(first), end(last)],
             width_nm,
             length_nm,
             depth_pm: typical,

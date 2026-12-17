@@ -63,7 +63,7 @@ impl Default for CuOxSurface {
             rows_angle_deg: 90.0,
             rows_per_band: 6,
             band_period_m: 9e-9,
-            trough_depth_m: 100e-12,
+            trough_depth_m: 50e-12,
             tilt: (4e-3, -2e-3),
             noise_m: 2e-12,
         }
