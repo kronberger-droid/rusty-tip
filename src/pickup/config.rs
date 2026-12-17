@@ -4,6 +4,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::sites::shortest_band;
+
 /// Units are SI. Depths count from the height the Z loop holds at `bias_v`
 /// and `z_setpoint_a`, positive past it toward the surface.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -109,6 +111,13 @@ impl PickupConfig {
         if !self.max_depth_m.is_finite() || self.max_depth_m < self.first_depth_m {
             return Err("pickup.max_depth_m has to reach first_depth_m".into());
         }
+        if shortest_band(self.reach_m()) > self.scan_size_m {
+            return Err(format!(
+                "the dips at one spot go {:.1} nm along the band, which does not fit into \
+                 pickup.scan_size_m",
+                self.reach_m() * 1e9
+            ));
+        }
         let [low, high] = self.freq_shift_bounds;
         if low.is_nan() || high.is_nan() || low >= high {
             return Err("pickup.freq_shift_bounds has to be [lowest, highest]".into());
@@ -122,6 +131,11 @@ impl PickupConfig {
     /// How deep dip number `dip` at a spot goes, counted from 0.
     pub fn depth_m(&self, dip: usize) -> f64 {
         self.first_depth_m + dip as f64 * self.deeper_by_m
+    }
+
+    /// How far along the band the dips at one spot go, first to last.
+    pub fn reach_m(&self) -> f64 {
+        (self.dips_per_spot() - 1) as f64 * self.step_along_m
     }
 
     /// Dips at one spot until the next would go past `max_depth_m`.

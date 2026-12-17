@@ -43,7 +43,7 @@ pub enum PickupEnd {
     OutOfRange,
     /// No dip changed the tip, at any spot and depth.
     NoChange,
-    /// No band in any area.
+    /// No band in any area, or none long enough for the dips at a spot.
     NoBands,
 }
 
@@ -70,7 +70,7 @@ impl PickupEnd {
             Self::Contact => "the tip is in contact",
             Self::OutOfRange => "the frequency shift is out of range after the dip",
             Self::NoChange => "no dip changed the frequency shift",
-            Self::NoBands => "no CuOx band found",
+            Self::NoBands => "no CuOx band found that is long enough to dip into",
         }
     }
 }
