@@ -257,6 +257,10 @@ impl GuardedController {
 
     /// What the rules hold commands to, and which way Z counts.
     pub fn set_limits(&mut self, limits: Limits, toward: TowardSurface) {
+        if toward != self.toward {
+            // Set for the other way, it goes into the surface.
+            self.state.home_backs_off = None;
+        }
         self.rules = rules::standard(&limits, toward);
         (self.limits, self.toward) = (limits, toward);
     }
@@ -535,8 +539,11 @@ impl SpmController for GuardedController {
 
     fn set_z_home(&mut self, mode: ZHomeMode, position: f64) -> Result<()> {
         let result = self.inner.set_z_home(mode, position);
-        self.state.home_backs_off =
-            Some(result.is_ok() && matches!(mode, ZHomeMode::Relative) && position > 0.0);
+        self.state.home_backs_off = Some(
+            result.is_ok()
+                && matches!(mode, ZHomeMode::Relative)
+                && self.toward.nearer_by(position) < 0.0,
+        );
         result
     }
 

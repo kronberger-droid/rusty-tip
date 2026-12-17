@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Breaking (library):** `analyzer::rows::Band` has a `width`, which every `RowFinder` has to give.
 - **`o-tip`, a new binary: one tip, unattended.**
   It runs tip prep until the tip is sharp and then the pickup, and goes back to tip prep whenever the pickup says the tip needs it.
-  After a pickup in which no dip changed the tip, that tip prep pulses at least once (`TipPrep::pulse_first`).
+  After a pickup in which no dip changed the tip, or which left it out of range, that tip prep pulses at least once (`TipPrep::pulse_first`).
   It ends with the first tip that passes, when no CuOx band is found, when tip prep gives up, after `max_rounds`, or after `max_duration_secs` for the whole job.
   The config is a tip-prep config with the tables `[pickup]` and `[o_tip]`, see `configs/o_tip.toml`; limits that do not allow what the pickup is set to do end the job before the first pulse.
   Tested on the mock only.
@@ -57,6 +57,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   Refused are, among others, a pulse in contact or when that cannot be told, steps to the side unless withdrawn, and a bias under 0.1 V on a current loop; [library.md](docs/library.md#what-a-routine-may-not-do) has the list.
   A refused command is not sent, and the run ends with the tip withdrawn.
   A pulse or a dip refused since the tip seems to be in contact is the exception: tip prep moves on to a fresh site, and the pickup ends and asks for tip prep (`guarded::unless_in_contact`).
+  Tip prep asks the contact check at every site it reads too, so with `contact_check = "current"` contact the frequency shift does not show is logged, counted and backed off from like any other.
   The operator's own commands are sent as before, with a warning in the log.
   Tested on the mock only.
 - **`[safety]` in the config**, and on the workbench's Connection page: what tells contact (`freq_shift`, `current` or `none`), which way Z goes toward the surface, and the limits file.
@@ -110,6 +111,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **The step home retracts where Z grows toward the surface too.**
+  With `z_toward_surface = "increasing"` it was still +50 nm, which on such a machine goes into the surface, and the guard took it for backing off.
+  The same goes for backing off from contact.
+  The mock always retracted, whatever the setting; now it goes where the sign says.
 - **A signal off the stream is polled while the stream runs.**
   A batch read of one (`ReadStableSignal`, `read --samples`) was an error, though the stable read was written to poll it.
   `read --samples` takes at most 100 samples of a polled signal.

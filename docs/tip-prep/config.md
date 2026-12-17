@@ -50,7 +50,8 @@ z_toward_surface = "decreasing"    # which way Z goes toward the surface, or "in
 # limits_file = "limits.toml"      # see below
 ```
 
-Contact is looked for right before every pulse, and a pulse in contact is refused, as is one when the check cannot tell, say with the PLL off.
+Contact is looked for at every site tip prep reads and right before every pulse.
+A pulse in contact is refused, as is one when the check cannot tell, say with the PLL off.
 `contact_current_a` has to lie under what the preamp can report, or it is never reached.
 With `"none"` pulses are fired regardless.
 
@@ -163,7 +164,7 @@ A signal off the stream, or any signal without one, is polled, one round trip ea
 
 ## `[tip_prep.contact_guard]` — what to do in contact
 
-A frequency shift within 2 % of the PLL's limit, or a frozen one, is taken as the tip in contact.
+A frequency shift within 2 % of the PLL's limit, or a frozen one, is taken as the tip in contact, and so is what the `contact_check` under `[safety]` finds.
 No pulse is fired there; [the algorithm page](algorithm.md#contact) has the steps.
 
 ```toml

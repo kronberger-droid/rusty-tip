@@ -76,7 +76,7 @@ impl Default for PickupConfig {
             ramp_ms: 200,
             settle_ms: 500,
             min_change_hz: 0.2,
-            freq_shift_bounds: [-5.0, -0.3],
+            freq_shift_bounds: [-5.0, 0.0],
             close_up_height_m: 6e-9,
             close_up_margin_m: 2e-9,
             max_duration_secs: None,
