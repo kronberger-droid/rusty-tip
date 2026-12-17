@@ -1103,15 +1103,30 @@
         "description": "One dip, and what the frequency shift said before and after it.",
         "properties": {
           "after_hz": {
-            "format": "double",
-            "type": "number"
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
           },
           "after_stable": {
-            "description": "Whether the reading after the dip passed the noise and drift gates.",
+            "description": "Whether both readings after the dip passed the noise and drift gates.",
             "type": "boolean"
           },
           "before_hz": {
-            "description": "Frequency shift in Hz, at this spot with the loop closed.",
+            "description": "Frequency shift in Hz, at this spot with the loop closed, read twice.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "change_hz": {
+            "description": "The gap between the two pairs in Hz, 0 if they overlap. The dip\ncounts by this.",
             "format": "double",
             "type": "number"
           },
@@ -1147,6 +1162,7 @@
           "depth_m",
           "before_hz",
           "after_hz",
+          "change_hz",
           "after_stable"
         ],
         "title": "DipEvent",

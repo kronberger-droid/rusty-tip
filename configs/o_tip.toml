@@ -54,8 +54,9 @@ max_depth_m = 800e-12
 step_along_m = 1e-9
 
 # Change of the frequency shift from which a dip has done something (in Hz).
-# A guess, until there are real ones.
-min_change_hz = 0.2
+# Read twice before and twice after, and the nearest of them count. A guess, until
+# there are real ones: as much as a stable tip may change in tip preparation.
+min_change_hz = 0.4
 
 # Where the close-up of the tip belongs, which is logged but not taken yet: this
 # long along the rows, and as wide as the band and this much to either side.
