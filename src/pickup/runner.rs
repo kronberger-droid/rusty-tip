@@ -416,12 +416,19 @@ impl Routine for Pickup<'_> {
         // The operator's, put back afterwards: tip prep scans with them too.
         let frame = rt.scan()?.frame()?;
         let buffer = rt.scan()?.buffer()?;
+        let speed = match self.config.scan_speed_m_s {
+            Some(m_s) => Some(rt.scan()?.set_linear_speed(m_s)?),
+            None => None,
+        };
         rt.guarded(
             |rt| {
                 self.set_scan(rt, frame)?;
                 self.go(rt)
             },
             |rt| {
+                if let Some(speed) = speed {
+                    rt.scan()?.speed_set(speed)?;
+                }
                 rt.scan()?.set_frame(frame)?;
                 rt.scan()?.set_buffer(&buffer)
             },

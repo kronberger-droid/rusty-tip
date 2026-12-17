@@ -473,6 +473,20 @@ impl Scan<'_, '_> {
         self.rt.controller().scan_speed_get()
     }
 
+    /// Scan lines at this speed both ways, in m/s, kept when the size of the
+    /// frame changes. Returns the configuration before, to put back.
+    pub fn set_linear_speed(&mut self, m_s: f64) -> Result<ScanConfig> {
+        let before = self.speed_get()?;
+        // The wire format carries f32 speeds.
+        self.speed_set(ScanConfig {
+            forward_linear_speed_m_s: m_s as f32,
+            backward_linear_speed_m_s: m_s as f32,
+            keep_parameter_constant: 1,
+            ..before
+        })?;
+        Ok(before)
+    }
+
     /// Apply a scan speed configuration.
     pub fn speed_set(&mut self, config: ScanConfig) -> Result<()> {
         self.rt.logged(

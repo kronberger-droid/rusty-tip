@@ -11,7 +11,7 @@ use common::{CURRENT, FREQ_SHIFT, Fixed, Z, guarded, inert, middle, plain, recor
 use rusty_tip::analyzer::cuox_mask::CuoxMaskFinder;
 use rusty_tip::analyzer::rows::{Band, RowFinder};
 use rusty_tip::config::{AppConfig, ContactSignal};
-use rusty_tip::event::EventAccumulator;
+use rusty_tip::event::{Event, EventAccumulator};
 use rusty_tip::limits::Limits;
 use rusty_tip::machine_state::{Requirement, TipCondition, TowardSurface};
 use rusty_tip::mock_controller::{
@@ -353,6 +353,33 @@ fn a_tip_that_passed_stays_passed_without_a_place_for_the_close_up() {
     assert_eq!(run.result.unwrap(), Outcome::Completed);
     assert_eq!(run.end, Some(PickupEnd::Passed));
     assert!(run.log.custom::<CloseUpEvent>().is_empty());
+}
+
+#[test]
+fn the_scans_go_at_the_speed_set_and_the_old_one_is_put_back() {
+    let speeds = |scan_speed_m_s| {
+        let run = Setup {
+            config: PickupConfig {
+                scan_speed_m_s,
+                max_areas: 1,
+                ..config()
+            },
+            finder: Box::new(Fixed(vec![])),
+            ..Setup::new(inert())
+        }
+        .run();
+        let set = run.log.all().into_iter().filter_map(|event| match event {
+            Event::ActionStarted { action, params, .. } if action == "scan_speed_set" => {
+                params["forward_linear_speed_m_s"].as_f64()
+            }
+            _ => None,
+        });
+        let set: Vec<f64> = set.map(|m_s| (m_s * 1e9).round()).collect();
+        assert!(run.obs.first_index("scan_speed_set") < run.obs.first_index("scan_action"));
+        set
+    };
+    assert_eq!(speeds(Some(50e-9)), [50.0, 5.0]);
+    assert!(speeds(None).is_empty());
 }
 
 /// For a job that has hours of tip prep to do first.

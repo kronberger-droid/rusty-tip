@@ -645,33 +645,14 @@ impl<'a> TipPrep<'a> {
         log::info!("Baseline freq_shift: {:.3} Hz", baseline);
 
         // Step 2: Save and set scan speed
-        let original_speed = if stability.scan_speed_m_s.is_some() {
-            match rt.scan()?.speed_get() {
-                Ok(speed) => Some(speed),
-                Err(e) => {
-                    log::warn!("Could not read scan speed: {}", e);
-                    None
+        let mut original_speed = None;
+        if let Some(target_speed) = stability.scan_speed_m_s {
+            match rt.scan()?.set_linear_speed(target_speed) {
+                Ok(before) => {
+                    original_speed = Some(before);
+                    log::info!("Set scan speed to {target_speed:.2e} m/s for stability check");
                 }
-            }
-        } else {
-            None
-        };
-
-        if let Some(target_speed) = stability.scan_speed_m_s
-            && let Some(ref orig) = original_speed
-        {
-            let mut new_config = *orig;
-            // ScanConfig is the nanonis-rs wire format, which carries f32 speeds.
-            new_config.forward_linear_speed_m_s = target_speed as f32;
-            new_config.backward_linear_speed_m_s = target_speed as f32;
-            new_config.keep_parameter_constant = 1;
-            if let Err(e) = rt.scan()?.speed_set(new_config) {
-                log::warn!("Failed to set scan speed: {}", e);
-            } else {
-                log::info!(
-                    "Set scan speed to {:.2e} m/s for stability check",
-                    target_speed
-                );
+                Err(e) => log::warn!("Failed to set scan speed: {e}"),
             }
         }
 

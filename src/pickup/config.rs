@@ -19,6 +19,10 @@ pub struct PickupConfig {
     pub scan_size_m: f64,
     /// Pixels in a line and lines in a scan.
     pub scan_pixels: u16,
+    /// Speed along the lines of the scans, in m/s both ways. Unset, the one
+    /// the controller is set to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_speed_m_s: Option<f64>,
     /// Coarse steps in X and Y to a new area.
     pub area_steps: [i16; 2],
     /// Areas to look for a band in before giving up.
@@ -65,6 +69,7 @@ impl Default for PickupConfig {
             z_setpoint_a: 100e-12,
             scan_size_m: 20e-9,
             scan_pixels: 256,
+            scan_speed_m_s: None,
             area_steps: [5, 5],
             max_areas: 5,
             max_spots: 3,
@@ -93,7 +98,10 @@ impl PickupConfig {
             ("deeper_by_m", self.deeper_by_m),
             ("min_change_hz", self.min_change_hz),
             ("close_up_height_m", self.close_up_height_m),
-        ] {
+        ]
+        .into_iter()
+        .chain(self.scan_speed_m_s.map(|speed| ("scan_speed_m_s", speed)))
+        {
             if !value.is_finite() || value <= 0.0 {
                 return Err(format!("pickup.{name} has to be positive, not {value}"));
             }
