@@ -1,8 +1,13 @@
 //! Scanning the mock's surface, for the tests of the mock.
 
+// Every test file compiles its own copy, and not all use all of it.
+#![allow(dead_code)]
+
 use std::time::Duration;
 
-use rusty_tip::mock_controller::{Contrast, CuOxSurface, MockController, SurfaceScenario};
+use rusty_tip::mock_controller::{
+    Contrast, CuOxSurface, DipOdds, DipRules, MockController, SurfaceScenario,
+};
 use rusty_tip::spm_controller::{ScanBuffer, SpmController};
 use rusty_tip::{ScanAction, ScanDirection, SignalIndex};
 
@@ -22,6 +27,18 @@ pub fn plain() -> SurfaceScenario {
         ..SurfaceScenario::default()
     }
     .contrast(Contrast::Clear)
+}
+
+/// A dip changes nothing unless a test says so.
+pub fn inert() -> DipRules {
+    DipRules {
+        pickup: DipOdds::always(0.0),
+        damage: DipOdds::always(0.0),
+        new_apex: 0.0,
+        lose_oxygen: 0.0,
+        stays_railed: 0.0,
+        ..DipRules::default()
+    }
 }
 
 /// Have scans record all three signals.

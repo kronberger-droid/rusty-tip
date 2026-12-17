@@ -73,7 +73,8 @@ pub use events::{
 pub(crate) use rt::require;
 pub use rt::{Cycles, Rt};
 pub use subsystems::{
-    Bias, LandingGate, Motor, Presets, RepositionSpec, Scan, Signals, StableReadSpec, ZCtrl,
+    Bias, DipSpec, LandingGate, Motor, Presets, RepositionSpec, Scan, Signals, StableReadSpec, Tip,
+    ZCtrl,
 };
 
 use std::panic::{self, AssertUnwindSafe};
@@ -100,6 +101,9 @@ pub enum Outcome {
     CycleLimit(usize),
     /// The time budget ran out first, the routine's own or the run's.
     TimedOut(Duration),
+    /// The routine ended by itself without reaching its goal, for this
+    /// reason.
+    NotReached(&'static str),
 }
 
 /// How the harness leaves the tip when a routine ends, whatever the outcome.
@@ -209,13 +213,14 @@ impl Outcome {
     }
 
     /// The outcome as the log spells it (`completed`, `stopped_by_user`,
-    /// `cycle_limit`, `timed_out`), with the detail a budget outcome carries.
+    /// `cycle_limit`, `timed_out`, `not_reached`), with the detail it carries.
     pub fn log_name(&self) -> (&'static str, Option<String>) {
         match self {
             Outcome::Completed => ("completed", None),
             Outcome::StoppedByUser => ("stopped_by_user", None),
             Outcome::CycleLimit(n) => ("cycle_limit", Some(n.to_string())),
             Outcome::TimedOut(d) => ("timed_out", Some(format!("{:.0}s", d.as_secs_f64()))),
+            Outcome::NotReached(reason) => ("not_reached", Some((*reason).to_string())),
         }
     }
 }

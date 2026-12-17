@@ -1,0 +1,310 @@
+//! What the pickup does on the instrument in each [`State`].
+
+use std::time::{Duration, Instant};
+
+use nanonis_rs::Position;
+use nanonis_rs::scan::ScanFrame;
+
+use super::PickupConfig;
+use super::events::{DipEvent, EndEvent, ScanEvent, StateEvent};
+use super::machine::{PickupEnd, Seen, State, Step, next};
+use super::sites::{Site, sites};
+use crate::action::scan::ScanDirectionParam;
+use crate::action::signals::StableRead;
+use crate::analyzer::rows::RowFinder;
+use crate::config::AppConfig;
+use crate::event::Event;
+use crate::guarded::ShiftJudge;
+use crate::machine_state::{Command, Requirement, TipCondition};
+use crate::routine::{
+    DipSpec, LandingGate, Outcome, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
+    StableReadSpec,
+};
+use crate::signal_registry::{SignalIndex, SignalRegistry};
+use crate::spm_controller::SpmController;
+use crate::spm_error::SpmError;
+
+/// The signals a pickup goes by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PickupSignals {
+    pub z: SignalIndex,
+    pub freq_shift: SignalIndex,
+    /// The Z loop's input, which landings are judged on.
+    pub current: SignalIndex,
+}
+
+impl PickupSignals {
+    pub fn resolve(registry: &SignalRegistry) -> Result<Self, SpmError> {
+        Ok(Self {
+            z: registry.require("z")?,
+            freq_shift: registry.require("freq shift")?,
+            current: registry.require("current")?,
+        })
+    }
+}
+
+/// The pickup routine, see [`crate::pickup`].
+pub struct Pickup {
+    config: PickupConfig,
+    signals: PickupSignals,
+    finder: Box<dyn RowFinder>,
+    read_spec: StableReadSpec,
+    landing: LandingGate,
+    safe_tip_threshold_a: f64,
+    approach_timeout: Duration,
+    /// Where the latest overview says to dip.
+    sites: Vec<Site>,
+    judge: ShiftJudge,
+    end: Option<PickupEnd>,
+}
+
+impl Pickup {
+    /// `app` says how to approach and what a stable reading is, the same as
+    /// for tip prep.
+    pub fn new(
+        app: &AppConfig,
+        config: PickupConfig,
+        signals: PickupSignals,
+        finder: Box<dyn RowFinder>,
+    ) -> Result<Self, SpmError> {
+        config.validate().map_err(SpmError::Workflow)?;
+        Ok(Self {
+            landing: LandingGate::from_config(app, signals.current, config.z_setpoint_a),
+            read_spec: StableReadSpec::from_config(app),
+            safe_tip_threshold_a: app.tip_prep.safe_tip_threshold,
+            approach_timeout: Duration::from_millis(app.tip_prep.timing.approach_timeout_ms),
+            sites: Vec::new(),
+            judge: ShiftJudge::default(),
+            end: None,
+            config,
+            signals,
+            finder,
+        })
+    }
+
+    /// How the latest run ended, `None` if a budget, a stop or an error did
+    /// it. The job that joins this to tip prep goes by it.
+    pub fn end(&self) -> Option<PickupEnd> {
+        self.end
+    }
+
+    /// Land, and check what the run is bound to need later.
+    fn prepare(&mut self, rt: &mut Rt) -> Result<(), SpmError> {
+        self.judge = ShiftJudge::read(rt.controller())?;
+        rt.bias()?.set(self.config.bias_v)?;
+        rt.z()?.set_setpoint(self.config.z_setpoint_a)?;
+        rt.z()?
+            .calibrated_approach_within(self.approach_timeout, Some(self.landing.clone()))?;
+
+        // So that limits too tight for the dips end the run now.
+        rt.controller().ask(Command::Dip {
+            depth_m: self.config.max_depth_m,
+            peak_bias_v: self.config.bias_v,
+        })?;
+
+        let size_m = self.config.scan_size_m as f32;
+        let frame = rt.scan()?.frame()?;
+        rt.scan()?.set_frame(ScanFrame {
+            width_m: size_m,
+            height_m: size_m,
+            ..frame
+        })?;
+        let mut buffer = rt
+            .scan()?
+            .ensure_channels(&[self.signals.z, self.signals.freq_shift])?;
+        let pixels = i32::from(self.config.scan_pixels);
+        if (buffer.pixels, buffer.lines) != (pixels, pixels) {
+            (buffer.pixels, buffer.lines) = (pixels, pixels);
+            rt.scan()?.set_buffer(&buffer)?;
+        }
+        Ok(())
+    }
+
+    /// Do what `state` is about, and say what came of it.
+    fn perform(&mut self, state: State, rt: &mut Rt) -> Result<Seen, SpmError> {
+        match state {
+            State::Overview { area } => {
+                if area > 0 {
+                    self.move_to_new_area(rt)?;
+                }
+                // Not a whole scan with a tip that landed in contact.
+                let landed = self.read_shift(rt)?;
+                if self.contact(rt, landed.value, landed.frozen) {
+                    return Ok(Seen::Contact);
+                }
+                let hz = self.scan(rt)?;
+                if self.contact(rt, hz, false) {
+                    return Ok(Seen::Contact);
+                }
+                let z = rt.scan()?.grab(self.signals.z, true)?;
+                let frame = rt.scan()?.frame()?;
+                let (width, lines) = (z.first().map_or(0, Vec::len), z.len());
+                let m_per_px = f64::from(frame.width_m) / width.max(1) as f64;
+                let bands = self.finder.find(&z, m_per_px)?;
+                self.sites = sites(&bands, &frame, (width, lines), self.config.max_spots);
+                Ok(Seen::Sites(self.sites.len()))
+            }
+            State::Dip { site, dip, .. } => {
+                let along_m = dip as f64 * self.config.step_along_m;
+                self.dip(rt, self.sites[site].shifted(along_m), dip)
+            }
+            State::Check => {
+                let hz = self.scan(rt)?;
+                Ok(if self.contact(rt, hz, false) {
+                    Seen::Contact
+                } else {
+                    Seen::Mean { hz }
+                })
+            }
+        }
+    }
+
+    fn move_to_new_area(&self, rt: &mut Rt) -> Result<(), SpmError> {
+        let [x_steps, y_steps] = self.config.area_steps;
+        rt.motor()?.reposition(&RepositionSpec {
+            x_steps,
+            y_steps,
+            // The reading before the scan settles.
+            post_approach_settle_ms: 0,
+            approach_timeout_ms: self.approach_timeout.as_millis() as u64,
+            landing: Some(self.landing.clone()),
+            ..Default::default()
+        })
+    }
+
+    fn dip(&self, rt: &mut Rt, at: Position, dip: usize) -> Result<Seen, SpmError> {
+        rt.tip()?.move_to(at)?;
+        let before = self.read_shift(rt)?;
+        if self.contact(rt, before.value, before.frozen) {
+            return Ok(Seen::Contact);
+        }
+
+        let depth_m = self.config.depth_m(dip);
+        let started = Instant::now();
+        rt.tip()?.dip(&DipSpec {
+            depth_m,
+            retract_m: self.config.retract_m,
+            bias_v: self.config.bias_v,
+            ramp_ms: self.config.ramp_ms,
+        })?;
+        let trace = rt.controller().stream_since(started);
+
+        let after = self.read_shift(rt)?;
+        let hz = after.value - before.value;
+        log::info!(
+            "Dip to {:.0} pm: {:.3} Hz -> {:.3} Hz",
+            depth_m * 1e12,
+            before.value,
+            after.value
+        );
+        rt.emit(Event::typed(&DipEvent {
+            x_m: at.x,
+            y_m: at.y,
+            depth_m,
+            before_hz: before.value,
+            after_hz: after.value,
+            after_stable: after.stable,
+            trace,
+        }));
+        Ok(if self.contact(rt, after.value, after.frozen) {
+            Seen::Contact
+        } else {
+            Seen::Change { hz }
+        })
+    }
+
+    /// The frequency shift where the tip is, with the loop closed. An
+    /// unstable one is used as it is: after a dip that may be what changed.
+    fn read_shift(&self, rt: &mut Rt) -> Result<StableRead, SpmError> {
+        rt.settle(self.config.settle_ms)?;
+        rt.signals()?.clear_buffer();
+        let read = rt
+            .signals()?
+            .read_stable(self.signals.freq_shift, &self.read_spec)?;
+        if !read.stable {
+            log::warn!("Frequency shift {:.3} Hz is not stable", read.value);
+        }
+        Ok(read)
+    }
+
+    fn contact(&self, rt: &mut Rt, hz: f64, frozen: bool) -> bool {
+        self.judge.in_contact(rt.controller(), hz, frozen)
+    }
+
+    /// One scan with the loop closed. Returns its mean frequency shift.
+    fn scan(&self, rt: &mut Rt) -> Result<f64, SpmError> {
+        rt.scan()?.run_once(ScanDirectionParam::Down)?;
+        let mean_hz = mean(&rt.scan()?.grab(self.signals.freq_shift, true)?);
+        rt.emit(Event::typed(&ScanEvent {
+            mean_freq_shift_hz: mean_hz,
+        }));
+        Ok(mean_hz)
+    }
+}
+
+/// Mean of what was scanned, NaN if nothing was.
+fn mean(image: &[Vec<f32>]) -> f64 {
+    let scanned = image.iter().flatten().filter(|v| v.is_finite());
+    let count = scanned.clone().count();
+    scanned.map(|v| f64::from(*v)).sum::<f64>() / count as f64
+}
+
+impl Routine for Pickup {
+    fn name(&self) -> &str {
+        "pickup"
+    }
+
+    fn requires(&self) -> Vec<Requirement> {
+        vec![
+            Requirement::PllOn,
+            Requirement::NoContact,
+            Requirement::ScanIdle,
+            Requirement::TipSharp,
+        ]
+    }
+
+    fn run_setup(&self) -> RunSetup {
+        RunSetup {
+            // Off, since a dip is a current spike by design.
+            safe_tip: Some(SafeTipSetup {
+                threshold_a: self.safe_tip_threshold_a,
+                disable: true,
+            }),
+            ..RunSetup::default()
+        }
+    }
+
+    fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError> {
+        self.end = None;
+        self.prepare(rt)?;
+        let limit = self.config.max_duration_secs.map(Duration::from_secs);
+        let mut steps = rt.cycles(None, limit);
+        let mut state = State::Overview { area: 0 };
+        while steps.next().is_some() {
+            rt.emit(Event::typed(&StateEvent { state }));
+            let seen = self.perform(state, rt)?;
+            log::info!("{state:?}: {seen:?}");
+            match next(state, seen, &self.config) {
+                Step::Go(to) => state = to,
+                Step::End(end) => {
+                    log::info!("Pickup over: {}", end.reason());
+                    rt.emit(Event::typed(&EndEvent {
+                        end,
+                        needs_tip_prep: end.needs_tip_prep(),
+                    }));
+                    self.end = Some(end);
+                    // A tip that passed may carry an O atom or not, so
+                    // nothing is claimed about it.
+                    if matches!(end, PickupEnd::Contact | PickupEnd::OutOfRange) {
+                        rt.controller().set_tip(TipCondition::Damaged);
+                    }
+                    return Ok(match end {
+                        PickupEnd::Passed => Outcome::Completed,
+                        missed => Outcome::NotReached(missed.reason()),
+                    });
+                }
+            }
+        }
+        Ok(steps.outcome())
+    }
+}
