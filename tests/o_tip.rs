@@ -167,6 +167,23 @@ fn a_tip_no_dip_changes_is_pulsed_once_more() {
     assert_eq!(run.obs.pulses.len(), 3);
 }
 
+/// Tip prep's own range can be wider than the pickup's, and then takes the
+/// tip for sharp as it is.
+#[test]
+fn a_tip_out_of_range_is_pulsed_even_if_tip_prep_finds_it_sharp() {
+    let mut config = config();
+    config.app.tip_prep.sharp_tip_bounds = [-5.0, 0.0];
+    config.pickup.freq_shift_bounds = [-1.5, 0.0];
+    let picks_up = DipRules {
+        pickup: DipOdds::always(1.0),
+        ..inert()
+    };
+    let run = run(picks_up, config, middle(32));
+    assert_eq!(run.rounds(), [PickupEnd::OutOfRange; 2]);
+    // Two make the tip sharp, and the third is the one for the second round.
+    assert_eq!(run.obs.pulses.len(), 3);
+}
+
 /// Tip prep does nothing for a sample without rows. The scan is put back as
 /// the operator had it, since tip prep uses it in the rounds there can be.
 #[test]

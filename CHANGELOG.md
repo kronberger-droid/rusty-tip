@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Breaking (library):** `analyzer::rows::Band` has a `width`, which every `RowFinder` has to give.
 - **`o-tip`, a new binary: one tip, unattended.**
   It runs tip prep until the tip is sharp and then the pickup, and goes back to tip prep whenever the pickup says the tip needs it.
-  After a pickup in which no dip changed the tip, that tip prep pulses at least once (`TipPrep::pulse_first`).
+  After a pickup in which no dip changed the tip, or which left it out of range, that tip prep pulses at least once (`TipPrep::pulse_first`).
   It ends with the first tip that passes, when no CuOx band is found, when tip prep gives up, after `max_rounds`, or after `max_duration_secs` for the whole job.
   The config is a tip-prep config with the tables `[pickup]` and `[o_tip]`, see `configs/o_tip.toml`; limits that do not allow what the pickup is set to do end the job before the first pulse.
   Tested on the mock only.

@@ -17,7 +17,7 @@ use crate::analyzer::cuox_mask::CuoxMaskFinder;
 use crate::analyzer::rows::RowFinder;
 use crate::config::AppConfig;
 use crate::experiment_log::ToolSchema;
-use crate::pickup::{Pickup, PickupConfig, PickupEnd, PickupSignals};
+use crate::pickup::{Pickup, PickupConfig, PickupSignals};
 use crate::routine::{Outcome, run_part};
 use crate::session::{Job, JobCx};
 use crate::spm_error::SpmError;
@@ -128,7 +128,8 @@ impl Job for OTipJob {
         // Tip prep can take hours, and the pickup would be refused after it.
         pickup.check_limits(cx.controller)?;
 
-        // A sharp tip no dip changed would come back from tip prep as it was.
+        // Tip prep may still take such a tip for sharp, and would send it
+        // back as it is.
         let mut pulse_first = false;
         for round in 1..=o_tip.max_rounds {
             log::info!("Round {round}: tip prep");
@@ -143,7 +144,7 @@ impl Job for OTipJob {
             let outcome = run_part(cx.controller, cx.events, &shutdown, &mut pickup)?;
             // Without an end it was stopped, or out of time.
             match pickup.end() {
-                Some(end) if end.needs_tip_prep() => pulse_first = end == PickupEnd::NoChange,
+                Some(end) if end.needs_tip_prep() => pulse_first = end.needs_pulse(),
                 _ => return Ok(outcome),
             }
         }
