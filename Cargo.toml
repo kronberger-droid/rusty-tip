@@ -98,6 +98,11 @@ default = []
 cuox = ["image"]
 gui = ["eframe", "egui_plot", "rfd"]
 
+# The image analysis runs ten times as long without it. Debug assertions and
+# overflow checks stay on.
+[profile.test.package.rusty-tip]
+opt-level = 1
+
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"
