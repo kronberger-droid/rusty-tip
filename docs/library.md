@@ -233,6 +233,7 @@ Before a command that could cost the tip, the controller reads what the rules in
 A fact that is not known counts as unsafe, and a withdraw is never asked about.
 The command is not sent, and the call returns `SpmError::Refused` with the rule and the reason.
 A routine that ends with it withdraws the tip, with `ExitPolicy::LeaveInPlace` too.
+A routine that can get out of contact passes the result through `guarded::unless_in_contact`, which gives `None` where the refusal was for suspected contact, as `TipPrep` and `Pickup` do.
 `rt.controller().ask(command)` asks ahead without sending anything.
 
 The rules are enforced while `run_routine` runs.

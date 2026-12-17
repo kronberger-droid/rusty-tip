@@ -442,6 +442,20 @@ fn dip_of(config: &TipShaperConfig, toward: TowardSurface) -> Command {
     }
 }
 
+/// What came of a command just sent, with `None` for one that was refused
+/// since the tip seems to be in contact. Contact is something a routine can
+/// get out of. Any other refusal stays an error, also the one for a check
+/// that cannot tell.
+pub fn unless_in_contact<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Err(SpmError::Refused(refusal)) if refusal.in_contact => {
+            log::warn!("{refusal}; going on as in contact");
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
+}
+
 // Most methods of the trait have a default, and one left out here would
 // compile and quietly cut the controller behind it off.
 #[deny(clippy::missing_trait_methods)]

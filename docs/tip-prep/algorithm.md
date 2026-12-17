@@ -140,9 +140,10 @@ After `max_contacts` sites in a row the next cycle backs off instead of pulsing 
 
 It is a cycle like any other, so a tip that stays in contact ends at the cycle limit or the time budget.
 Contact is looked for once more right before every pulse, by the machine's own [contact check](config.md#safety--what-keeps-the-tip-safe).
-A pulse that check refuses ends the run.
+If it finds contact there, the pulse is not fired and the tip moves on to a fresh site; after `max_contacts` such pulses in a row it backs off as above.
+A check that cannot tell, say with the PLL off, ends the run.
 
-With `contact_guard.enabled = false` a frozen reading ends the run and a shift at the limit is not looked for.
+With `contact_guard.enabled = false` a frozen reading or a pulse refused for contact ends the run, and a shift at the limit is not looked for.
 
 ## Confirmation
 
