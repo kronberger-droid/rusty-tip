@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use nanonis_rs::Position;
@@ -10,7 +11,7 @@ use common::{CURRENT, FREQ_SHIFT, Fixed, Z, guarded, inert, middle, plain, recor
 use rusty_tip::analyzer::cuox_mask::CuoxMaskFinder;
 use rusty_tip::analyzer::rows::{Band, RowFinder};
 use rusty_tip::config::{AppConfig, ContactSignal};
-use rusty_tip::event::EventAccumulator;
+use rusty_tip::event::{Event, EventAccumulator};
 use rusty_tip::limits::Limits;
 use rusty_tip::machine_state::{Requirement, TipCondition, TowardSurface};
 use rusty_tip::mock_controller::{
@@ -217,6 +218,7 @@ fn a_damaged_tip_goes_back_to_tip_prep() {
         })
         .run();
         assert!(run.log.custom::<EndEvent>()[0].needs_tip_prep);
+        assert!(run.log.custom::<CloseUpEvent>().is_empty());
         assert!(run.obs.withdraw_count > 0);
         assert_eq!(run.tip, Some(TipCondition::Damaged));
         (run.end.unwrap(), run.states.len())
@@ -325,6 +327,61 @@ fn a_found_band_is_where_the_tip_dips() {
     }
 }
 
+/// Finds the band in the overview, and fails on the scan after the dip.
+struct FailsLater(Cell<bool>);
+
+impl RowFinder for FailsLater {
+    fn find(&self, rows: &[Vec<f32>], m_per_px: f64) -> Result<Vec<Band>, SpmError> {
+        if self.0.replace(true) {
+            return Err(SpmError::Workflow("no rows today".into()));
+        }
+        middle(64).find(rows, m_per_px)
+    }
+}
+
+/// Its place is only logged so far, so it may not cost the tip.
+#[test]
+fn a_tip_that_passed_stays_passed_without_a_place_for_the_close_up() {
+    let run = Setup {
+        finder: Box::new(FailsLater(Cell::new(false))),
+        ..Setup::new(DipRules {
+            pickup: DipOdds::always(1.0),
+            ..inert()
+        })
+    }
+    .run();
+    assert_eq!(run.result.unwrap(), Outcome::Completed);
+    assert_eq!(run.end, Some(PickupEnd::Passed));
+    assert!(run.log.custom::<CloseUpEvent>().is_empty());
+}
+
+#[test]
+fn the_scans_go_at_the_speed_set_and_the_old_one_is_put_back() {
+    let speeds = |scan_speed_m_s| {
+        let run = Setup {
+            config: PickupConfig {
+                scan_speed_m_s,
+                max_areas: 1,
+                ..config()
+            },
+            finder: Box::new(Fixed(vec![])),
+            ..Setup::new(inert())
+        }
+        .run();
+        let set = run.log.all().into_iter().filter_map(|event| match event {
+            Event::ActionStarted { action, params, .. } if action == "scan_speed_set" => {
+                params["forward_linear_speed_m_s"].as_f64()
+            }
+            _ => None,
+        });
+        let set: Vec<f64> = set.map(|m_s| (m_s * 1e9).round()).collect();
+        assert!(run.obs.first_index("scan_speed_set") < run.obs.first_index("scan_action"));
+        set
+    };
+    assert_eq!(speeds(Some(50e-9)), [50.0, 5.0]);
+    assert!(speeds(None).is_empty());
+}
+
 /// For a job that has hours of tip prep to do first.
 #[test]
 fn every_limit_it_would_run_into_is_known_beforehand() {
@@ -346,9 +403,10 @@ fn every_limit_it_would_run_into_is_known_beforehand() {
         pickup.check_limits(&controller).is_ok()
     };
     assert!(allowed(enough.clone()));
-    let too_tight: [fn(&mut Limits); 5] = [
+    let too_tight: [fn(&mut Limits); 6] = [
         |l| l.max_dip_m = Some(700e-12),
         |l| l.max_bias_v = Some(0.1),
+        |l| l.min_bias_v = Some(0.3),
         |l| l.max_pulse_v = Some(0.1),
         |l| l.z_setpoint = Some([1e-12, 50e-12]),
         |l| l.max_coarse_steps = Some(2),

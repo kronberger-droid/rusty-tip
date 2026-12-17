@@ -142,6 +142,12 @@ impl<'a> Pickup<'a> {
                 Step::Go(to) => state = to,
                 Step::End(end) => {
                     log::info!("Pickup over: {}", end.reason());
+                    // The tip has passed, with or without a place for it.
+                    if end == PickupEnd::Passed
+                        && let Err(e) = self.place_close_up(rt)
+                    {
+                        log::error!("No place for a close-up: {e}");
+                    }
                     rt.emit(Event::typed(&EndEvent {
                         end,
                         needs_tip_prep: end.needs_tip_prep(),
@@ -217,7 +223,6 @@ impl<'a> Pickup<'a> {
                 if self.contact(rt, hz, false) {
                     return Ok(Seen::Contact);
                 }
-                self.place_close_up(rt)?;
                 Ok(Seen::Mean { hz })
             }
         }
@@ -411,12 +416,19 @@ impl Routine for Pickup<'_> {
         // The operator's, put back afterwards: tip prep scans with them too.
         let frame = rt.scan()?.frame()?;
         let buffer = rt.scan()?.buffer()?;
+        let speed = match self.config.scan_speed_m_s {
+            Some(m_s) => Some(rt.scan()?.set_linear_speed(m_s)?),
+            None => None,
+        };
         rt.guarded(
             |rt| {
                 self.set_scan(rt, frame)?;
                 self.go(rt)
             },
             |rt| {
+                if let Some(speed) = speed {
+                    rt.scan()?.speed_set(speed)?;
+                }
                 rt.scan()?.set_frame(frame)?;
                 rt.scan()?.set_buffer(&buffer)
             },

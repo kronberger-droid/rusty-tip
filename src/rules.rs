@@ -14,20 +14,26 @@ pub const MIN_BIAS_V: f64 = 0.1;
 
 /// All of them, for a machine whose Z counts `toward` the surface.
 pub fn standard(limits: &Limits, toward: TowardSurface) -> RuleSet {
-    RuleSet::new(vec![
+    let mut rules = bounds(limits, toward);
+    // Ahead of the dip limit, so that a dip in contact is refused as contact.
+    rules.insert(1, Box::new(NotInContact));
+    rules.push(Box::new(CoarseWithdrawn));
+    rules.push(Box::new(LoopAtRest));
+    rules.push(Box::new(HomeBacksOff));
+    RuleSet::new(rules)
+}
+
+/// Those that bound a value, which can be asked before a run starts. The
+/// others go by where the machine is at that moment.
+pub(crate) fn bounds(limits: &Limits, toward: TowardSurface) -> Vec<Box<dyn Rule>> {
+    vec![
         Box::new(limits.clone()),
-        Box::new(NotInContact),
-        Box::new(BiasForCurrent {
-            min_v: limits.min_bias_v.unwrap_or(MIN_BIAS_V),
-        }),
+        Box::new(BiasForCurrent::new(limits)),
         Box::new(DipLimit {
             max_m: limits.max_dip_m,
             toward,
         }),
-        Box::new(CoarseWithdrawn),
-        Box::new(LoopAtRest),
-        Box::new(HomeBacksOff),
-    ])
+    ]
 }
 
 /// No pulse, no dip and no opening the loop while the tip may be touching
@@ -77,6 +83,14 @@ impl Rule for NotInContact {
 /// draw a current with.
 struct BiasForCurrent {
     min_v: f64,
+}
+
+impl BiasForCurrent {
+    fn new(limits: &Limits) -> Self {
+        Self {
+            min_v: limits.min_bias_v.unwrap_or(MIN_BIAS_V),
+        }
+    }
 }
 
 impl Rule for BiasForCurrent {
@@ -134,9 +148,9 @@ fn needs_bias(input: ZLoopInput) -> bool {
 
 /// No nearer to the surface than `max_m` past the height the loop held, and
 /// not at all while no limit is set.
-pub(crate) struct DipLimit {
-    pub(crate) max_m: Option<f64>,
-    pub(crate) toward: TowardSurface,
+struct DipLimit {
+    max_m: Option<f64>,
+    toward: TowardSurface,
 }
 
 impl Rule for DipLimit {
