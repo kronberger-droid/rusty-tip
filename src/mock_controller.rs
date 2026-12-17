@@ -212,7 +212,7 @@ pub struct MockObservations {
     /// position instead.
     pub z_position_m: f64,
     /// The Z home position, as `set_z_home` last left it. `go_z_home` takes
-    /// it as relative, away from the surface.
+    /// it as a change of Z.
     pub z_home_m: f64,
     /// Whether the Z controller reports safe-tip protection as having fired.
     /// Takes precedence over `z_controller_on`, as it does on the machine:
@@ -1022,7 +1022,7 @@ impl SpmController for MockController {
         self.enter("go_z_home")?;
         self.switch_z_loop(false);
         let home_m = self.obs.lock().z_home_m;
-        self.place_z(self.z_m() + home_m);
+        self.place_z(self.z_m() + self.z_sign * home_m);
         Ok(())
     }
 

@@ -479,6 +479,12 @@ pub trait Rule: Send + Sync {
     /// nothing to say about a command it does not concern, and refuses one
     /// it does when a fact it needs is unknown.
     fn check(&self, command: &Command, state: &MachineState) -> Result<(), String>;
+
+    /// Whether a refusal in `state` is for suspected contact, which a routine
+    /// can get out of.
+    fn suspects_contact(&self, _state: &MachineState) -> bool {
+        false
+    }
 }
 
 /// A command a [`Rule`] refused.
@@ -487,6 +493,9 @@ pub struct Refusal {
     pub rule: String,
     pub reason: String,
     pub command: Command,
+    /// The tip seems to be in contact, and that is why.
+    #[serde(default)]
+    pub in_contact: bool,
 }
 
 impl fmt::Display for Refusal {
@@ -530,6 +539,7 @@ impl RuleSet {
                 rule: rule.name().into(),
                 reason,
                 command: *command,
+                in_contact: rule.suspects_contact(state),
             })?;
         }
         Ok(())

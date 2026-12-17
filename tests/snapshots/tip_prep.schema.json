@@ -170,7 +170,7 @@
       "kind": "tip_prep/contact",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "The frequency shift sat at the PLL's limit or was frozen, so the tip is\ntaken to be in contact. One per site.",
+        "description": "The frequency shift sat at the PLL's limit or was frozen, or the contact\ncheck of the machine found contact, so the tip is taken to be in contact.\nOne per site.",
         "properties": {
           "freq_shift": {
             "description": "Mean of the batch, in Hz.",

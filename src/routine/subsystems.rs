@@ -15,7 +15,7 @@ use nanonis_rs::scan::{ScanConfig, ScanFrame, ScanLineEnd, ScanProps, ScanPropsB
 use crate::config::AppConfig;
 use crate::event::Event;
 use crate::multi_pass::MultiPassConfig;
-use crate::spm_controller::{DriftComp, ScanBuffer, SpmController};
+use crate::spm_controller::{DriftComp, ScanBuffer, SpmController, ZHomeMode};
 
 use super::events::{LayoutLoadedEvent, SettingsLoadedEvent};
 
@@ -101,10 +101,15 @@ impl ZCtrl<'_, '_> {
     /// Set where [`go_home`](Self::go_home) takes the tip. Every calibrated
     /// approach goes there too, so put [`ZHome::APPROACH`] back after use.
     pub fn set_home(&mut self, home: ZHome) -> Result<()> {
+        // Away from the surface, whichever way Z counts there.
+        let position_m = match home.mode {
+            ZHomeMode::Relative => -self.rt.controller().toward().nearer_by(home.position_m),
+            _ => home.position_m,
+        };
         self.rt.logged(
             "set_z_home",
-            serde_json::json!({ "mode": format!("{:?}", home.mode), "position_m": home.position_m }),
-            |c| c.set_z_home(home.mode, home.position_m),
+            serde_json::json!({ "mode": format!("{:?}", home.mode), "position_m": position_m }),
+            |c| c.set_z_home(home.mode, position_m),
         )
     }
 

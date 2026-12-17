@@ -7,8 +7,10 @@ use crate::config::{AppConfig, TipPrepConfig};
 use crate::controller_types::BiasSweepPolarity;
 use crate::controllers::{ApplyPreset, ControllerId, PresetStore, TomlPresetStore};
 use crate::event::{Event, EventBus};
-use crate::guarded::{GuardedController, ShiftJudge};
-use crate::machine_state::{Command, PLL_LOOPS, Requirement, TipCondition, require_pll_loops};
+use crate::guarded::{GuardedController, ShiftJudge, unless_in_contact};
+use crate::machine_state::{
+    Command, Contact, PLL_LOOPS, Requirement, TipCondition, require_pll_loops,
+};
 use crate::routine::{
     Cycles, ExitPolicy, LandingGate, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
     StableReadSpec, ZHome, closing_the_log, run_routine,
@@ -267,7 +269,7 @@ impl<'a> TipPrep<'a> {
                 .read_stable(self.freq_shift, &self.read_spec)?;
 
             // Before the gates: a rail that jitters a little passes them.
-            if guarded && self.in_contact(rt, &read) {
+            if guarded && self.in_contact(rt, &read)? {
                 contacts += 1;
                 log::warn!(
                     "Tip in contact at {contacts} site(s) in a row: frequency shift {:.3} Hz{}",
@@ -317,7 +319,10 @@ impl<'a> TipPrep<'a> {
                              the Z loop before running again"
                         )));
                     }
-                    let pulse_voltage = self.fire_max_pulse(rt, "unstable readings")?;
+                    let Some(pulse_voltage) = self.fire_max_pulse(rt, "unstable readings")? else {
+                        // The next cycle backs off and pulses.
+                        return Ok(Reading::Contact(read.value));
+                    };
                     rt.emit(Event::typed(&MaxPulseEvent { pulse_voltage }));
                     shaken = true;
                     site = 1;
@@ -329,9 +334,19 @@ impl<'a> TipPrep<'a> {
         }
     }
 
-    fn in_contact(&self, rt: &mut Rt, read: &StableRead) -> bool {
-        self.judge
-            .in_contact(rt.controller(), read.value, read.frozen)
+    /// Whether the tip is in contact, by the shift just read or by the
+    /// machine's own check, which may go by another signal. One that cannot
+    /// tell leaves it to the shift: the pulse is refused then anyway.
+    fn in_contact(&self, rt: &mut Rt, read: &StableRead) -> Result<bool, SpmError> {
+        let controller = rt.controller();
+        if self.judge.in_contact(controller, read.value, read.frozen) {
+            return Ok(true);
+        }
+        let found = controller.check_contact()? == Contact::Suspected;
+        if found {
+            log::warn!("The contact check sees contact, though the frequency shift does not");
+        }
+        Ok(found)
     }
 
     /// Get out of contact, and pulse if the tip is near enough to the
@@ -367,10 +382,10 @@ impl<'a> TipPrep<'a> {
         )?;
         let wait_ms = guard.relock_wait_ms;
         if self.shift_is_back(rt, 0)? || self.shift_is_back(rt, wait_ms)? {
-            return self.fire_max_pulse(rt, "contact").map(Some);
+            return self.fire_max_pulse(rt, "contact");
         }
 
-        log::warn!("No frequency shift off the surface either; withdrawing");
+        log::warn!("Still in contact off the surface, going by the readings; withdrawing");
         rt.z()?.withdraw()?;
         if self.shift_is_back(rt, wait_ms)? {
             return Ok(None);
@@ -387,15 +402,16 @@ impl<'a> TipPrep<'a> {
             }
         }
         Err(SpmError::Workflow(
-            "the frequency shift stays at the PLL's limit or frozen with the tip withdrawn, so \
-             this is not contact but the PLL or the sensor; check them before running again"
+            "the readings say contact with the tip withdrawn too, so this is not contact but the \
+             PLL, the sensor or the setting of safety.contact_check; check them before running \
+             again"
                 .into(),
         ))
     }
 
-    /// Whether the PLL follows the tip again after `wait_ms`, read off the
-    /// surface. One batch: a noisy shift is back too, so there is nothing
-    /// to retry for.
+    /// Whether the PLL follows the tip again after `wait_ms` and nothing else
+    /// says contact, read off the surface. One batch: a noisy shift is back
+    /// too, so there is nothing to retry for.
     fn shift_is_back(&self, rt: &mut Rt, wait_ms: u64) -> Result<bool, SpmError> {
         rt.settle(wait_ms)?;
         let one_batch = StableReadSpec {
@@ -403,7 +419,7 @@ impl<'a> TipPrep<'a> {
             ..self.read_spec.clone()
         };
         let read = rt.signals()?.read_stable(self.freq_shift, &one_batch)?;
-        Ok(!self.in_contact(rt, &read))
+        Ok(!self.in_contact(rt, &read)?)
     }
 
     /// Have the rules look at what the run is bound to do later, so a config
@@ -425,21 +441,36 @@ impl<'a> TipPrep<'a> {
         Ok(())
     }
 
-    /// The method's hardest pulse, where the tip is now. Returns it as fired.
-    fn fire_max_pulse(&mut self, rt: &mut Rt, reason: &str) -> Result<f64, SpmError> {
+    /// Pulse where the tip is now, and return the voltage. `None` if the
+    /// controller's own check found contact right before and it was not
+    /// fired. With the contact guard off that ends the run.
+    fn pulse_at(&self, rt: &mut Rt, volts: f64) -> Result<Option<f64>, SpmError> {
+        let tip_prep = &self.config.tip_prep;
+        let fired = rt
+            .bias()?
+            .pulse(volts, tip_prep.timing.pulse_width_ms)
+            .map(|_| volts);
+        if tip_prep.contact_guard.enabled {
+            unless_in_contact(fired)
+        } else {
+            fired.map(Some)
+        }
+    }
+
+    /// The method's hardest pulse, where the tip is now. Returns it as fired,
+    /// see [`pulse_at`](Self::pulse_at).
+    fn fire_max_pulse(&mut self, rt: &mut Rt, reason: &str) -> Result<Option<f64>, SpmError> {
         let signed_max = self.pulse.fire_max_pulse_voltage(&self.config.pulse_method);
         log::info!(
             "Executing MAX pulse #{} after {reason}: {signed_max:.3}V",
             self.pulse.pulse_count,
         );
-        rt.bias()?
-            .pulse(signed_max, self.config.tip_prep.timing.pulse_width_ms)?;
-        Ok(signed_max)
+        self.pulse_at(rt, signed_max)
     }
 
     /// The cycle's pulse, at the voltage the reading before it chose.
-    /// Returns it as fired.
-    fn fire_pulse(&mut self, rt: &mut Rt) -> Result<f64, SpmError> {
+    /// Returns it as fired, see [`pulse_at`](Self::pulse_at).
+    fn fire_pulse(&mut self, rt: &mut Rt) -> Result<Option<f64>, SpmError> {
         let voltage = self.pulse.signed_voltage();
         log::info!(
             "Executing pulse #{}: {:.3}V ({} method, {:?}{})",
@@ -453,9 +484,7 @@ impl<'a> TipPrep<'a> {
                 ""
             }
         );
-        rt.bias()?
-            .pulse(voltage, self.config.tip_prep.timing.pulse_width_ms)?;
-        Ok(voltage)
+        self.pulse_at(rt, voltage)
     }
 
     /// Choose the next pulse from the reading at its site. Contact is no
@@ -725,7 +754,10 @@ impl<'a> TipPrep<'a> {
             // reshapes nothing and the next cycle inherits the same unstable
             // apex. 0.2.3 fired engaged; an earlier v2 revision withdrew
             // first and turned this branch into a no-op.
-            let pulse_voltage = self.fire_max_pulse(rt, "a failed stability check")?;
+            let Some(pulse_voltage) = self.fire_max_pulse(rt, "a failed stability check")? else {
+                // The next cycle backs off and pulses.
+                return Ok(StabilityOutcome::Unstable(Reading::Contact(final_fs)));
+            };
             rt.emit(Event::typed(&MaxPulseEvent { pulse_voltage }));
 
             self.reposition(rt)?;
@@ -971,7 +1003,9 @@ impl Routine for TipPrep<'_> {
             }
 
             let fired = match site {
-                Reading::Shift(_) => Some(self.fire_pulse(rt)?),
+                // Not fired if the tip has touched since the reading. It
+                // moves on then, and the next reading says what to do.
+                Reading::Shift(_) => self.fire_pulse(rt)?,
                 Reading::Contact(_) => self.recover(rt)?,
             };
             if fired.is_some() {

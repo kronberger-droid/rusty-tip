@@ -126,23 +126,25 @@ stateDiagram-v2
 A frequency shift within 2 % of the PLL's limit, or a frozen one, means the PLL has lost the resonance, most likely with the tip in contact.
 A pulse there would short the bias through the tip, so none is fired.
 The limit is read from the controller at the start of the run and logged; without it only the frozen reading counts.
+The machine's own [contact check](config.md#safety--what-keeps-the-tip-safe) is asked at every site too, and contact by either counts: with `contact_check = "current"` it can see what the frequency shift does not.
 
 The tip moves to a fresh site.
 After `max_contacts` sites in a row the next cycle backs off instead of pulsing where the tip is:
 
 1. Go home, `back_off_nm` off the surface, and read again.
 2. No shift yet: wait `relock_wait_ms` and read again.
-3. A shift at either read: fire the method's hardest pulse there.
-4. Still none: withdraw, wait and read; then switch the PLL's loops off and on, wait and read.
-   If that brings the shift back the tip moves on without a pulse.
-5. Still none with the tip withdrawn: it is not contact but the PLL or the sensor, and the run ends in an error.
+3. A shift at either read, and no contact by the check: fire the method's hardest pulse there.
+4. Still in contact: withdraw, wait and read; then switch the PLL's loops off and on, wait and read.
+   If that helps, the tip moves on without a pulse.
+5. Still in contact with the tip withdrawn: it is not contact but the PLL, the sensor or the setting of the check, and the run ends in an error.
    It also ends there if somebody switched one of the loops off.
 
 It is a cycle like any other, so a tip that stays in contact ends at the cycle limit or the time budget.
-Contact is looked for once more right before every pulse, by the machine's own [contact check](config.md#safety--what-keeps-the-tip-safe).
-A pulse that check refuses ends the run.
+The check is asked once more right before every pulse.
+If the tip has touched since the reading, the pulse is not fired and the tip moves on to a fresh site.
+A check that cannot tell, say with the PLL off, ends the run.
 
-With `contact_guard.enabled = false` a frozen reading ends the run and a shift at the limit is not looked for.
+With `contact_guard.enabled = false` a frozen reading or a pulse refused for contact ends the run, and a shift at the limit is not looked for.
 
 ## Confirmation
 

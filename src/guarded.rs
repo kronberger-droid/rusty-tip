@@ -257,6 +257,10 @@ impl GuardedController {
 
     /// What the rules hold commands to, and which way Z counts.
     pub fn set_limits(&mut self, limits: Limits, toward: TowardSurface) {
+        if toward != self.toward {
+            // Set for the other way, it goes into the surface.
+            self.state.home_backs_off = None;
+        }
         self.rules = rules::standard(&limits, toward);
         (self.limits, self.toward) = (limits, toward);
     }
@@ -438,6 +442,20 @@ fn dip_of(config: &TipShaperConfig, toward: TowardSurface) -> Command {
     }
 }
 
+/// What came of a command just sent, with `None` for one that was refused
+/// since the tip seems to be in contact. Contact is something a routine can
+/// get out of. Any other refusal stays an error, also the one for a check
+/// that cannot tell.
+pub fn unless_in_contact<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Err(SpmError::Refused(refusal)) if refusal.in_contact => {
+            log::warn!("{refusal}; going on as in contact");
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
+}
+
 // Most methods of the trait have a default, and one left out here would
 // compile and quietly cut the controller behind it off.
 #[deny(clippy::missing_trait_methods)]
@@ -521,8 +539,11 @@ impl SpmController for GuardedController {
 
     fn set_z_home(&mut self, mode: ZHomeMode, position: f64) -> Result<()> {
         let result = self.inner.set_z_home(mode, position);
-        self.state.home_backs_off =
-            Some(result.is_ok() && matches!(mode, ZHomeMode::Relative) && position > 0.0);
+        self.state.home_backs_off = Some(
+            result.is_ok()
+                && matches!(mode, ZHomeMode::Relative)
+                && self.toward.nearer_by(position) < 0.0,
+        );
         result
     }
 
