@@ -205,7 +205,9 @@ impl ErrorKind {
             SpmError::Unsupported(_) | SpmError::Refused(_) | SpmError::NotReady(_) => {
                 ErrorKind::Refused
             }
-            SpmError::Workflow(_) | SpmError::ShutdownRequested => ErrorKind::Failed,
+            SpmError::Workflow(_) | SpmError::ShutdownRequested | SpmError::RunLimit(_) => {
+                ErrorKind::Failed
+            }
         }
     }
 }

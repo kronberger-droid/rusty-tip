@@ -98,6 +98,59 @@ fn only_a_relative_home_is_known_to_be_off_the_surface() {
     assert_eq!(controller.state().engagement, None);
 }
 
+/// Which way that is depends on how Z counts, and changes with it.
+#[test]
+fn a_home_toward_the_surface_does_not_back_off() {
+    let mut controller = engaged();
+    let backs_off = |c: &mut GuardedController, position| {
+        c.set_z_home(ZHomeMode::Relative, position).unwrap();
+        c.state().home_backs_off
+    };
+    assert_eq!(backs_off(&mut controller, 50e-9), Some(true));
+    assert_eq!(backs_off(&mut controller, -50e-9), Some(false));
+
+    controller.set_limits(Limits::default(), TowardSurface::Increasing);
+    assert_eq!(controller.state().home_backs_off, None);
+    assert_eq!(backs_off(&mut controller, 50e-9), Some(false));
+    assert_eq!(backs_off(&mut controller, -50e-9), Some(true));
+}
+
+/// Lands, and goes home as every calibrated approach does.
+struct GoesHome {
+    z_m: [f64; 2],
+}
+
+impl Routine for GoesHome {
+    fn name(&self) -> &str {
+        "goes_home"
+    }
+
+    fn run(&mut self, rt: &mut Rt) -> Result<Outcome> {
+        rt.z()?.auto_approach()?;
+        let landed = rt.controller().z_position()?;
+        rt.z()?.go_home()?;
+        self.z_m = [landed, rt.controller().z_position()?];
+        Ok(Outcome::Completed)
+    }
+}
+
+/// With the wrong sign the tip would go 50 nm into the surface.
+#[test]
+fn the_step_home_retracts_whichever_way_z_counts() {
+    for toward in [TowardSurface::Decreasing, TowardSurface::Increasing] {
+        let mock = mock(-1.0).z_toward_surface(toward).build();
+        let mut controller = GuardedController::new(Box::new(mock));
+        controller.set_limits(Limits::default(), toward);
+        controller.set_bias(0.5).unwrap();
+        let mut routine = GoesHome { z_m: [0.0; 2] };
+        let stop = ShutdownFlag::new();
+        run_routine(&mut controller, &EventBus::new(), &stop, &mut routine).unwrap();
+        let [landed, home] = routine.z_m;
+        let nearer = toward.nearer_by(home - landed);
+        assert!((nearer + 50e-9).abs() < 1e-12, "{toward:?}: {nearer:e}");
+    }
+}
+
 #[test]
 fn a_failed_withdraw_leaves_the_tip_unknown() {
     let mut controller = guarded(mock(-1.0).fail_on_call("withdraw", 1, FaultKind::Protocol));
