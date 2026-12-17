@@ -18,7 +18,7 @@ use crate::analyzer::rows::RowFinder;
 use crate::config::AppConfig;
 use crate::experiment_log::ToolSchema;
 use crate::pickup::{Pickup, PickupConfig, PickupSignals};
-use crate::routine::{Outcome, run_part};
+use crate::routine::{Outcome, run_routine};
 use crate::session::{Job, JobCx};
 use crate::spm_error::SpmError;
 use crate::tip_prep::TipPrep;
@@ -135,13 +135,13 @@ impl Job for OTipJob {
             log::info!("Round {round}: tip prep");
             let mut prep =
                 TipPrep::new(app, signals.freq_shift, signals.current).pulse_first(pulse_first);
-            match run_part(cx.controller, cx.events, &shutdown, &mut prep)? {
+            match run_routine(cx.controller, cx.events, &shutdown, &mut prep)? {
                 Outcome::Completed => {}
                 gave_up => return Ok(gave_up),
             }
 
             log::info!("Round {round}: pickup");
-            let outcome = run_part(cx.controller, cx.events, &shutdown, &mut pickup)?;
+            let outcome = run_routine(cx.controller, cx.events, &shutdown, &mut pickup)?;
             // Without an end it was stopped, or out of time.
             match pickup.end() {
                 Some(end) if end.needs_tip_prep() => pulse_first = end.needs_pulse(),

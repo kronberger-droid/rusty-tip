@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   The config is a tip-prep config with the tables `[pickup]` and `[o_tip]`, see `configs/o_tip.toml`; limits that do not allow what the pickup is set to do end the job before the first pulse.
   Tested on the mock only.
   In the library it is `o_tip::OTipJob`.
-- `routine::run_part` runs one of several routines of a job, and `GuardedController::within_limits` judges the depth of a dip too.
+- `GuardedController::within_limits` judges the depth of a dip too.
 - **The pickup routine, up to the scan after the dip.**
   `pickup::Pickup` dips a sharp tip into a band of CuOx rows until its frequency shift changes, deeper with every miss and then at the next spot, and checks on a scan that the mean shift is still in range.
   `Pickup::end` says how it ended and whether tip prep has to run next; the log has every state and dip.
@@ -96,6 +96,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **The stability sweep goes down to 0.2 V by default, not 0.01 V.**
   A config with a lower `bias_range` is refused on a current loop before the first pulse.
+- **Breaking (library):** `run_routine` ends with `routine/finished` in the log instead of `run_finished`, so that a job can run several.
+  `run_finished` is written by `Session::run` and `run_tip_prep`; a program that calls `run_routine` itself emits `Event::run_finished` at its end.
 - **Breaking (library):** `MachineState::contact_suspected` is now `contact`, a `Contact`, which tells "not checked" from "cannot tell".
   `Feedback::On` carries nothing any more: what the loop regulates on and its setpoint are `loop_input` and `z_setpoint`, known with the loop off too.
 

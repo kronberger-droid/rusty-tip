@@ -283,6 +283,9 @@ pub trait Routine {
 /// up before the panic is re-raised unchanged. This relies on the unwinding
 /// panic strategy; under `panic = "abort"` no cleanup can run.
 ///
+/// The log gets a [`FinishedEvent`]. `run_finished`, its last line, is for
+/// whoever opened it, since a job can run several routines.
+///
 /// The controller is borrowed, not consumed: the data stream and the
 /// connection outlive the run, and the next routine can start on the same
 /// controller straight away. Ending the session is the owner's job, through
@@ -293,63 +296,25 @@ pub fn run_routine(
     shutdown: &ShutdownFlag,
     routine: &mut dyn Routine,
 ) -> Result<Outcome, SpmError> {
-    run_with(
-        controller,
-        events,
-        shutdown,
-        routine,
-        |_, outcome, detail, duration| Event::run_finished(outcome, detail, duration),
-    )
-}
-
-/// [`run_routine`] for one of several routines of a job. The log says how it
-/// ended with a [`FinishedEvent`], since `run_finished` is for the whole job.
-pub fn run_part(
-    controller: &mut GuardedController,
-    events: &EventBus,
-    shutdown: &ShutdownFlag,
-    routine: &mut dyn Routine,
-) -> Result<Outcome, SpmError> {
-    run_with(
-        controller,
-        events,
-        shutdown,
-        routine,
-        |routine, outcome, detail, duration| {
-            Event::typed(&FinishedEvent {
-                routine: routine.into(),
-                outcome: outcome.into(),
-                detail,
-                duration_s: duration.as_secs_f64(),
-            })
-        },
-    )
-}
-
-/// `finished` makes the event about the ending out of the routine's name, the
-/// outcome, its detail and the duration.
-fn run_with(
-    controller: &mut GuardedController,
-    events: &EventBus,
-    shutdown: &ShutdownFlag,
-    routine: &mut dyn Routine,
-    finished: fn(&str, &str, Option<String>, Duration) -> Event,
-) -> Result<Outcome, SpmError> {
     let started = Instant::now();
     let name = routine.name().to_string();
-    let finish = |outcome: &str, detail| {
-        events.emit(finished(&name, outcome, detail, started.elapsed()));
+    let finish = |caught: Caught| {
+        let (outcome, detail) = ending(&caught);
+        events.emit(Event::typed(&FinishedEvent {
+            routine: name.clone(),
+            outcome: outcome.into(),
+            detail,
+            duration_s: started.elapsed().as_secs_f64(),
+        }));
+        // Hardware is restored; a panic goes back to the caller untouched.
+        caught.unwrap_or_else(|payload| panic::resume_unwind(payload))
     };
     controller.prepare()?;
-    let never_started = |e: SpmError| {
-        finish("error", Some(e.to_string()));
-        Err(e)
-    };
 
     if let Err(e) = check_ready(controller, routine) {
         log::error!("{e}");
         controller.teardown();
-        return never_started(e);
+        return finish(Ok(Err(e)));
     }
 
     let enforced_before = controller.enforce(true);
@@ -362,7 +327,7 @@ fn run_with(
         restore_safe_tip(&mut rt, safe_tip_before.take());
         controller.enforce(enforced_before);
         controller.teardown();
-        return never_started(e);
+        return finish(Ok(Err(e)));
     }
 
     // AssertUnwindSafe is honest here: nothing observes `rt` or `routine`
@@ -434,18 +399,35 @@ fn run_with(
     controller.teardown();
     log::info!("Cleanup complete");
 
-    let caught = caught.map(|r| match r {
+    finish(caught.map(|r| match r {
         Err(e) => Outcome::of_stop(&e).ok_or(e),
         ok => ok,
-    });
-    let (outcome, detail) = match &caught {
+    }))
+}
+
+/// What came of a piece of work, with a panic in it caught.
+type Caught = std::thread::Result<Result<Outcome, SpmError>>;
+
+/// How the log spells an ending, and its detail.
+fn ending(caught: &Caught) -> (&'static str, Option<String>) {
+    match caught {
         Ok(Ok(outcome)) => outcome.log_name(),
         Ok(Err(e)) => ("error", Some(e.to_string())),
         Err(payload) => ("panicked", Some(panic_message(&**payload))),
-    };
-    finish(outcome, detail);
-    // Hardware is restored; a panic goes back to the caller untouched.
-    caught.unwrap_or_else(|payload| panic::resume_unwind(payload))
+    }
+}
+
+/// Do `work` and write `run_finished` after it, even if it panics. For the
+/// one who opened the log, and what `work` borrows is as it left it.
+pub(crate) fn closing_the_log(
+    events: &EventBus,
+    work: impl FnOnce() -> Result<Outcome, SpmError>,
+) -> Caught {
+    let started = Instant::now();
+    let caught = panic::catch_unwind(AssertUnwindSafe(work));
+    let (outcome, detail) = ending(&caught);
+    events.emit(Event::run_finished(outcome, detail, started.elapsed()));
+    caught
 }
 
 fn check_ready(controller: &mut GuardedController, routine: &dyn Routine) -> Result<(), SpmError> {
@@ -647,12 +629,22 @@ mod tests {
             custom_event(&events, "routine/panicked").expect("the panic must reach the event log");
         assert_eq!(data["routine"], "panicker");
         assert_eq!(data["message"], "routine blew up");
-        match events.last() {
+        let finished = custom_event(&events, "routine/finished").expect("the routine is over");
+        assert_eq!(finished["outcome"], "panicked");
+        assert_eq!(finished["detail"], "routine blew up");
+    }
+
+    #[test]
+    fn a_log_is_closed_on_work_that_panicked_too() {
+        let (bus, events) = recording_bus();
+        let caught = closing_the_log(&bus, || panic!("job blew up"));
+        assert!(caught.is_err());
+        match events.lock().unwrap().last() {
             Some(Event::RunFinished {
                 outcome, detail, ..
             }) => {
                 assert_eq!(outcome, "panicked");
-                assert_eq!(detail.as_deref(), Some("routine blew up"));
+                assert_eq!(detail.as_deref(), Some("job blew up"));
             }
             other => panic!("the log must close on run_finished, got {other:?}"),
         }

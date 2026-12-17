@@ -10,7 +10,7 @@ use rusty_tip::event::{Event, EventAccumulator};
 use rusty_tip::experiment_log::{ToolSchema, reader::Log};
 use rusty_tip::machine_state::Engagement;
 use rusty_tip::mock_controller::{FaultKind, MockController, MockObservations, models};
-use rusty_tip::routine::{ExitPolicy, Outcome, Routine, Rt, run_routine};
+use rusty_tip::routine::{ExitPolicy, FinishedEvent, Outcome, Routine, Rt, run_routine};
 use rusty_tip::session::{
     Backend, ConnState, Job, JobCx, PresetFiles, Session, SessionCmd, SessionUpdate, spawn_with,
 };
@@ -378,7 +378,9 @@ fn a_routine_job_gets_exactly_one_run_finished() {
         .iter()
         .filter(|e| matches!(e, Event::RunFinished { .. }))
         .count();
-    assert_eq!(finished, 1, "the harness wrote it; the session must not");
+    assert_eq!(finished, 1);
+    assert!(matches!(events.last(), Some(Event::RunFinished { .. })));
+    assert_eq!(recorder.custom::<FinishedEvent>().len(), 1);
 }
 
 #[test]

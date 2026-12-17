@@ -100,8 +100,8 @@ A signal that is not on the stream, or any signal when there is no stream at all
 flowchart LR
     act["actions<br/>started / completed / failed"] --> bus
     rt["Rt::emit<br/>typed routine events"] --> bus
-    harness["harness<br/>run_finished, stream_dump, ..."] --> bus
-    session["Session<br/>run_started header"] --> bus
+    harness["harness<br/>routine/finished, stream_dump, ..."] --> bus
+    session["Session<br/>run_started, run_finished"] --> bus
     bus(["EventBus"]) --> file["FileLogger<br/>JSONL per run"]
     bus --> console["ConsoleLogger<br/>stderr"]
     bus --> chan["ChannelForwarder<br/>GUI live view"]

@@ -15,7 +15,7 @@ Every line has:
 | `timestamp` | seconds since the Unix epoch, fractional |
 
 The first line is `run_started`, the last is `run_finished`.
-A file that ends without `run_finished` was cut off: the process died or was killed before the harness could write it.
+A file that ends without `run_finished` was cut off: the process died or was killed before that could be written.
 
 ## Event types
 
@@ -65,7 +65,7 @@ Tip prep declares `tip_prep/cycle` (one per pulse cycle: cycle number, elapsed s
 The pickup declares `pickup/state` (every state it entered), `pickup/dip` (place, depth, the frequency shift before and after, the stream during it), `pickup/scan` (mean frequency shift), `pickup/close_up` (the frame a close-up would get, which is not taken yet) and `pickup/end`.
 The `o-tip` job has the events of both.
 The routine harness adds `routine/cleanup_failed`, `routine/panicked`, `routine/stream_dump`, `routine/settings_loaded`, `routine/layout_loaded` and `routine/finished` to every routine's schema.
-`routine/finished` is only written by a job that runs several routines, one for each with its outcome, detail and duration; `run_finished` is for the whole job.
+`routine/finished` says how a routine ended, with its outcome, detail and duration; `run_finished` is for the whole job, which can run several.
 The drift actions declare `drift/burst` (one per measurement burst of a compensation: its role, the velocity in effect, the drift measured and its standard error), which the drift routine includes.
 
 ## Reading a log: `rt-log`

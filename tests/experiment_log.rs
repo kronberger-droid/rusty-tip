@@ -310,3 +310,25 @@ fn the_file_has_numbered_lines_and_a_self_describing_header() {
 
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_run_without_its_limits_file_still_closes_the_log() {
+    let mut cfg = AppConfig::default();
+    cfg.safety.limits_file = Some("no/such/limits.toml".into());
+    let (bus, events) = recording_bus();
+    let result = run_tip_prep(
+        Box::new(MockController::builder().build()),
+        TipPrepParams {
+            events: &bus,
+            shutdown: &ShutdownFlag::new(),
+            config: &cfg,
+            freq_shift: FREQ_SHIFT_INDEX,
+            current: CURRENT_INDEX,
+        },
+    );
+    assert!(result.is_err());
+    assert!(matches!(
+        events.lock().unwrap().last(),
+        Some(Event::RunFinished { outcome, .. }) if outcome == "error"
+    ));
+}
