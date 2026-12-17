@@ -10,7 +10,7 @@ use rusty_tip::config::{AppConfig, ContactSignal};
 use rusty_tip::controller_types::BiasSweepPolarity;
 use rusty_tip::controllers::ControllerId;
 use rusty_tip::event::{EventAccumulator, EventBus};
-use rusty_tip::guarded::GuardedController;
+use rusty_tip::guarded::{ContactCheck, GuardedController};
 use rusty_tip::machine_state::TipCondition;
 use rusty_tip::mock_controller::{
     FaultKind, FreqShiftModel, MockController, MockControllerBuilder, MockObservations, models,
@@ -283,6 +283,86 @@ fn a_pll_that_is_switched_off_is_left_off() {
         .unwrap_err();
     assert!(err.to_string().contains("switched off"), "{err}");
     assert!(!controller.read_controller(amplitude).unwrap().enabled);
+}
+
+// -- Contact that only the check before a pulse sees -------------------------
+
+/// The tip can touch between the reading and the pulse. That costs the pulse
+/// and not the run.
+#[test]
+fn contact_right_before_a_pulse_does_not_end_the_run() {
+    let mut cfg = config();
+    cfg.tip_prep.max_cycles = Some(2);
+    cfg.tip_prep.contact_guard.max_contacts = 3;
+    // The reading of the site, the check with it, the check at the pulse.
+    let shifts = vec![BLUNT, BLUNT, -100.0, BLUNT];
+    let run = run(mock(models::scripted(shifts)), &cfg);
+
+    assert_eq!(run.result.as_ref().unwrap(), &Outcome::CycleLimit(2));
+    assert!(run.contacts.is_empty(), "no reading saw it");
+    assert_eq!(run.obs.pulses.len(), 1);
+}
+
+/// A check that sees contact wherever the tip lands, while the frequency
+/// shift looks fine.
+fn current_says_contact() -> AppConfig {
+    let mut cfg = config();
+    cfg.safety.contact_check = ContactSignal::Current;
+    cfg.safety.contact_current_a = Some(1e-12);
+    cfg.tip_prep.contact_guard.max_contacts = 3;
+    cfg
+}
+
+/// Not even a shift in the sharp window makes it a tip to scan with.
+#[test]
+fn contact_only_the_check_sees_counts_like_any_other() {
+    for shift in [BLUNT, -1.0] {
+        let run = run(mock(move |_| shift), &current_says_contact());
+
+        assert_eq!(run.result.as_ref().unwrap(), &Outcome::CycleLimit(1));
+        assert_eq!(run.pulses_off_the_surface(), [true]);
+        let in_a_row: Vec<usize> = run.contacts.iter().map(|c| c.in_a_row).collect();
+        assert_eq!(in_a_row, [1, 2, 3, 1, 2, 3]);
+        assert_eq!(run.contacts[0].freq_shift.round(), shift);
+    }
+}
+
+/// Sees contact wherever the tip is, like one with its limit set too low.
+struct AlwaysContact;
+
+impl ContactCheck for AlwaysContact {
+    fn name(&self) -> &str {
+        "always"
+    }
+
+    fn in_contact(&self, _: &mut dyn SpmController) -> Result<bool, SpmError> {
+        Ok(true)
+    }
+}
+
+#[test]
+fn a_check_that_sees_contact_with_the_tip_withdrawn_ends_the_run() {
+    let cfg = config();
+    let mock = mock(|_| BLUNT).build();
+    let obs = mock.observations();
+    let mut controller = GuardedController::new(Box::new(mock));
+    controller.set_contact_check(Some(Box::new(AlwaysContact)));
+    let mut routine = TipPrep::new(&cfg, FREQ_SHIFT, CURRENT);
+    let (events, stop) = (EventBus::new(), ShutdownFlag::new());
+
+    let err = run_routine(&mut controller, &events, &stop, &mut routine).unwrap_err();
+    assert!(err.to_string().contains("safety.contact_check"), "{err}");
+    assert!(obs.lock().pulses.is_empty());
+}
+
+#[test]
+fn switched_off_a_refused_pulse_ends_the_run() {
+    let mut cfg = current_says_contact();
+    cfg.tip_prep.contact_guard.enabled = false;
+    let run = run(mock(|_| BLUNT), &cfg);
+
+    assert!(matches!(run.result, Err(SpmError::Refused(_))));
+    assert!(run.obs.pulses.is_empty());
 }
 
 // -- Config -------------------------------------------------------------------

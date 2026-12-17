@@ -77,8 +77,9 @@ impl LogEvent for MaxPulseEvent {
     const KIND: &'static str = "tip_prep/max_pulse";
 }
 
-/// The frequency shift sat at the PLL's limit or was frozen, so the tip is
-/// taken to be in contact. One per site.
+/// The frequency shift sat at the PLL's limit or was frozen, or the contact
+/// check of the machine found contact, so the tip is taken to be in contact.
+/// One per site.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ContactEvent {
     /// Mean of the batch, in Hz.

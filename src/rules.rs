@@ -67,6 +67,10 @@ impl Rule for NotInContact {
             Contact::Unknown => Err("cannot tell whether the tip is in contact".into()),
         }
     }
+
+    fn suspects_contact(&self, state: &MachineState) -> bool {
+        state.contact == Contact::Suspected
+    }
 }
 
 /// A current loop pushes the tip into the surface when there is no bias to

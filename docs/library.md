@@ -97,7 +97,7 @@ Three optional methods on `Routine` say what the harness should do around `run`:
   `TipPrep` needs both loops of the PLL on, and on success leaves the tip known to be sharp, until a pulse, a dip or contact with the surface.
 - **`run_setup()`** returns a `RunSetup`: the Z home mode and position to set, and the safe-tip threshold to apply, optionally with safe-tip switched off for the run.
   Whatever safe-tip was before is put back on exit, however the run ends, and every step is in the event log.
-  The default sets a relative 50 nm home, since every calibrated approach homes the tip and absolute mode would drive Z to a coordinate instead of backing off, and leaves safe-tip as the operator set it.
+  The default sets a relative 50 nm home, away from the surface whichever way `z_toward_surface` says Z counts, since every calibrated approach homes the tip and absolute mode would drive Z to a coordinate instead of backing off, and leaves safe-tip as the operator set it.
   `RunSetup::NONE` touches nothing, for a routine that must not move Z home either.
   Tip prep switches safe-tip off on top, since a pulse is a current spike by design.
 - **`exit_policy()`** returns an `ExitPolicy`: `Withdraw { retract_steps }` (the default, with zero steps) withdraws and backs the coarse motor off; `LeaveInPlace` leaves Z and the motor alone, for a routine that only reconfigures the controller or measures drift with the loop closed.
@@ -233,6 +233,7 @@ Before a command that could cost the tip, the controller reads what the rules in
 A fact that is not known counts as unsafe, and a withdraw is never asked about.
 The command is not sent, and the call returns `SpmError::Refused` with the rule and the reason.
 A routine that ends with it withdraws the tip, with `ExitPolicy::LeaveInPlace` too.
+A routine that can get out of contact passes the result through `guarded::unless_in_contact`, which gives `None` where the refusal was for suspected contact, as `TipPrep` and `Pickup` do.
 `rt.controller().ask(command)` asks ahead without sending anything.
 
 The rules are enforced while `run_routine` runs.
