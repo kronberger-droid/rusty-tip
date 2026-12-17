@@ -1,0 +1,132 @@
+//! What a pickup is configured with. How a reading is judged stable and what
+//! counts as landed come from the tip-prep config.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Units are SI. Depths count from the height the Z loop holds at `bias_v`
+/// and `z_setpoint_a`, positive past it toward the surface.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PickupConfig {
+    /// Bias for the scans and the dips.
+    pub bias_v: f64,
+    /// Current the Z loop holds for the scans and the dips.
+    pub z_setpoint_a: f64,
+    /// Width and height of the scans.
+    pub scan_size_m: f64,
+    /// Pixels in a line and lines in a scan.
+    pub scan_pixels: u16,
+    /// Coarse steps in X and Y to a new area.
+    pub area_steps: [i16; 2],
+    /// Areas to look for a band in before giving up.
+    pub max_areas: usize,
+    /// Spots on the bands of one area to dip at before giving up.
+    pub max_spots: usize,
+    /// How far the tip backs off before it plunges.
+    pub retract_m: f64,
+    /// Depth of the first dip at a spot.
+    pub first_depth_m: f64,
+    /// How much deeper every next one goes.
+    pub deeper_by_m: f64,
+    /// Depth no dip goes past. `max_dip_m` of the limits file has to allow
+    /// it.
+    pub max_depth_m: f64,
+    /// How far along the band every next dip at a spot moves, away from the
+    /// mark of the one before. 0 dips into that mark.
+    pub step_along_m: f64,
+    /// Time for each of the two Z ramps of a dip.
+    pub ramp_ms: u64,
+    /// Wait after moving to a spot and after a dip, before the frequency
+    /// shift is read.
+    pub settle_ms: u64,
+    /// Change of the frequency shift from which a dip has done something to
+    /// the tip.
+    pub min_change_hz: f64,
+    /// Mean frequency shift of a scan, lowest and highest, for a tip that
+    /// survived. Wide on purpose.
+    pub freq_shift_bounds: [f64; 2],
+    /// Length of the close-up along the rows. Its width is that of the band
+    /// and a margin to either side.
+    pub close_up_height_m: f64,
+    /// Bare surface to either side of the band in the close-up.
+    pub close_up_margin_m: f64,
+    /// Time limit for the run. Unset, there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_duration_secs: Option<u64>,
+}
+
+impl Default for PickupConfig {
+    fn default() -> Self {
+        Self {
+            bias_v: -0.2,
+            z_setpoint_a: 100e-12,
+            scan_size_m: 20e-9,
+            scan_pixels: 256,
+            area_steps: [5, 5],
+            max_areas: 5,
+            max_spots: 3,
+            retract_m: 300e-12,
+            first_depth_m: 400e-12,
+            deeper_by_m: 100e-12,
+            max_depth_m: 800e-12,
+            step_along_m: 1e-9,
+            ramp_ms: 200,
+            settle_ms: 500,
+            min_change_hz: 0.2,
+            freq_shift_bounds: [-5.0, -0.3],
+            close_up_height_m: 6e-9,
+            close_up_margin_m: 2e-9,
+            max_duration_secs: None,
+        }
+    }
+}
+
+impl PickupConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value) in [
+            ("z_setpoint_a", self.z_setpoint_a),
+            ("scan_size_m", self.scan_size_m),
+            ("first_depth_m", self.first_depth_m),
+            ("deeper_by_m", self.deeper_by_m),
+            ("min_change_hz", self.min_change_hz),
+            ("close_up_height_m", self.close_up_height_m),
+        ] {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(format!("pickup.{name} has to be positive, not {value}"));
+            }
+        }
+        // A negative retract would plunge first.
+        for (name, value) in [
+            ("retract_m", self.retract_m),
+            ("step_along_m", self.step_along_m),
+            ("close_up_margin_m", self.close_up_margin_m),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return Err(format!("pickup.{name} has to be 0 or more, not {value}"));
+            }
+        }
+        if !self.max_depth_m.is_finite() || self.max_depth_m < self.first_depth_m {
+            return Err("pickup.max_depth_m has to reach first_depth_m".into());
+        }
+        let [low, high] = self.freq_shift_bounds;
+        if low.is_nan() || high.is_nan() || low >= high {
+            return Err("pickup.freq_shift_bounds has to be [lowest, highest]".into());
+        }
+        if self.scan_pixels == 0 || self.max_areas == 0 || self.max_spots == 0 {
+            return Err("pickup.scan_pixels, max_areas and max_spots have to be 1 or more".into());
+        }
+        Ok(())
+    }
+
+    /// How deep dip number `dip` at a spot goes, counted from 0.
+    pub fn depth_m(&self, dip: usize) -> f64 {
+        self.first_depth_m + dip as f64 * self.deeper_by_m
+    }
+
+    /// Dips at one spot until the next would go past `max_depth_m`.
+    pub fn dips_per_spot(&self) -> usize {
+        // What rounding leaves of an exact fit still counts as one.
+        ((self.max_depth_m - self.first_depth_m) / self.deeper_by_m + 1e-6) as usize + 1
+    }
+}

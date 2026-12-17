@@ -7,7 +7,7 @@ use crate::config::{AppConfig, TipPrepConfig};
 use crate::controller_types::BiasSweepPolarity;
 use crate::controllers::{ApplyPreset, ControllerId, PresetStore, TomlPresetStore};
 use crate::event::{Event, EventBus};
-use crate::guarded::{GuardedController, shift_in_contact};
+use crate::guarded::{GuardedController, ShiftJudge};
 use crate::machine_state::{Command, PLL_LOOPS, Requirement, TipCondition, require_pll_loops};
 use crate::routine::{
     Cycles, ExitPolicy, LandingGate, RepositionSpec, Routine, Rt, RunSetup, SafeTipSetup,
@@ -54,15 +54,9 @@ pub struct TipPrepSignals {
 
 impl TipPrepSignals {
     pub fn resolve(registry: &SignalRegistry) -> Result<Self, SpmError> {
-        let find = |name: &str| {
-            registry
-                .get_by_name(name)
-                .map(|s| s.signal_index())
-                .ok_or_else(|| SpmError::Workflow(format!("the controller has no {name} signal")))
-        };
         Ok(Self {
-            freq_shift: find("freq shift")?,
-            current: find("current")?,
+            freq_shift: registry.require("freq shift")?,
+            current: registry.require("current")?,
         })
     }
 }
@@ -115,10 +109,12 @@ pub struct TipPrep<'a> {
     landing: LandingGate,
     /// Largest shift the PLL can follow, read at the start of the run.
     /// `None` leaves only the frozen reading to tell contact by.
-    pll_limit_hz: Option<f64>,
+    judge: ShiftJudge,
     /// Where a new config for the running loop arrives, if anyone can send
     /// one.
     reload: Option<ConfigReload>,
+    /// Pulse at least once, see [`Self::pulse_first`].
+    pulse_first: bool,
 }
 
 /// How a stability check ended. The two that carry on pulsing carry the
@@ -166,17 +162,24 @@ impl<'a> TipPrep<'a> {
     /// `current` is the Z loop's input, which every landing of the run is
     /// judged on against `tip_prep.initial_z_setpoint_a`.
     pub fn new(config: &'a AppConfig, freq_shift: SignalIndex, current: SignalIndex) -> Self {
-        let (bounds, read_spec, landing) = gates(config, current);
         Self {
             config: Cow::Borrowed(config),
             freq_shift,
             pulse: PulseState::new(&config.pulse_method),
-            bounds,
-            read_spec,
-            landing,
-            pll_limit_hz: None,
+            pulse_first: false,
+            bounds: config.tip_prep.sharp_tip_bounds.into(),
+            read_spec: StableReadSpec::from_config(config),
+            landing: landing(config, current),
+            judge: ShiftJudge::default(),
             reload: None,
         }
+    }
+
+    /// Whether to pulse once even if the tip is sharp after the approach, for
+    /// a sharp tip that did not do what it was for.
+    pub fn pulse_first(mut self, pulse_first: bool) -> Self {
+        self.pulse_first = pulse_first;
+        self
     }
 
     /// Take a new config from `reload` at the top of every cycle. See
@@ -207,7 +210,9 @@ impl<'a> TipPrep<'a> {
             self.pulse = PulseState::new(&config.pulse_method);
             self.pulse.pulse_count = count;
         }
-        (self.bounds, self.read_spec, self.landing) = gates(&config, self.landing.index);
+        self.bounds = config.tip_prep.sharp_tip_bounds.into();
+        self.read_spec = StableReadSpec::from_config(&config);
+        self.landing = landing(&config, self.landing.index);
         cycles.set_limits(
             config.tip_prep.max_cycles,
             config.tip_prep.max_duration_secs.map(Duration::from_secs),
@@ -267,7 +272,7 @@ impl<'a> TipPrep<'a> {
                 );
                 rt.emit(Event::typed(&ContactEvent {
                     freq_shift: read.value,
-                    limit_hz: self.pll_limit_hz,
+                    limit_hz: self.judge.limit_hz,
                     frozen: read.frozen,
                     in_a_row: contacts,
                 }));
@@ -320,34 +325,9 @@ impl<'a> TipPrep<'a> {
         }
     }
 
-    /// Whether a frequency shift says the PLL has lost the resonance, with
-    /// the tip on the surface most likely by touching it: the shift sits at
-    /// the PLL's limit, or is one exact value over and over. The controller
-    /// is told, since a machine may have no check of its own.
     fn in_contact(&self, rt: &mut Rt, read: &StableRead) -> bool {
-        let found = shift_in_contact(read.value, read.frozen, self.pll_limit_hz);
-        rt.controller().report_contact(found);
-        found
-    }
-
-    /// Read the PLL's limit, and say what contact will be judged by.
-    fn read_pll_limit(&mut self, rt: &mut Rt) -> Result<(), SpmError> {
-        self.pll_limit_hz = match rt.controller().pll_limit_hz() {
-            Ok(hz) if hz.is_finite() && hz > 0.0 => {
-                log::info!("PLL limit: ±{hz:.2} Hz; a shift within 2 % of it counts as contact");
-                Some(hz)
-            }
-            Ok(hz) => {
-                log::warn!("PLL limit reads {hz} Hz; only a frozen shift counts as contact");
-                None
-            }
-            Err(e) if e.is_connection_error() => return Err(e),
-            Err(e) => {
-                log::warn!("PLL limit unknown ({e}); only a frozen shift counts as contact");
-                None
-            }
-        };
-        Ok(())
+        self.judge
+            .in_contact(rt.controller(), read.value, read.frozen)
     }
 
     /// Get out of contact, and pulse if the tip is near enough to the
@@ -829,21 +809,7 @@ impl<'a> TipPrep<'a> {
 
         rt.scan()?.start(ScanDirectionParam::Down)?;
 
-        // Wait for the scan to actually start (max 5 seconds)
-        let mut scan_started = false;
-        for _ in 0..50 {
-            rt.settle(100)?;
-            if rt.scan()?.status()? {
-                scan_started = true;
-                break;
-            }
-        }
-
-        if !scan_started {
-            return Err(SpmError::Timeout(
-                "scan failed to start within 5 seconds".into(),
-            ));
-        }
+        rt.scan()?.wait_until_started()?;
 
         // Step bias through range
         for (step, bias) in plan.biases(sc.bias_steps).enumerate() {
@@ -931,7 +897,7 @@ impl Routine for TipPrep<'_> {
         rt.controller().within_limits(Command::Pulse {
             volts: self.config.pulse_method.max_voltage(),
         })?;
-        self.read_pll_limit(rt)?;
+        self.judge = ShiftJudge::read(rt.controller())?;
         rt.bias()?.set(self.config.tip_prep.initial_bias_v)?;
         rt.z()?
             .set_setpoint(self.config.tip_prep.initial_z_setpoint_a)?;
@@ -964,7 +930,8 @@ impl Routine for TipPrep<'_> {
         let initial_sharp = self.is_sharp(site);
         log::info!("Initial tip state: {site:?}, sharp={initial_sharp}");
 
-        if initial_sharp {
+        let keep = initial_sharp && !self.pulse_first;
+        if keep {
             log::info!("Tip already sharp after approach - running stability check");
             match self.handle_stability(rt)? {
                 None => return Ok(completed(rt)),
@@ -974,7 +941,7 @@ impl Routine for TipPrep<'_> {
         // The first pulse fires at this site, so it is chosen from this
         // reading like every later one is from the reading before it.
         self.choose_voltage(site);
-        if !initial_sharp {
+        if !keep {
             rt.emit(Event::typed(&PhaseEvent::Pulsing));
         }
 
@@ -1079,31 +1046,9 @@ fn restart_pll(rt: &mut Rt) -> Result<(), SpmError> {
     )
 }
 
-/// The sharp window, the stable-read gate and the landing gate a config
-/// asks for, landings judged on `current`.
-fn gates(config: &AppConfig, current: SignalIndex) -> ((f64, f64), StableReadSpec, LandingGate) {
-    let tp = &config.tip_prep;
-    let samples = config.data_acquisition.stable_signal_samples;
-    let rate = config.data_acquisition.sample_rate as f64;
-    (
-        (tp.sharp_tip_bounds[0], tp.sharp_tip_bounds[1]),
-        StableReadSpec {
-            num_samples: samples,
-            max_std_dev: tp.signal_stability.max_std_dev_hz,
-            max_slope: tp.signal_stability.max_slope_hz_per_s,
-            max_retries: tp.signal_stability.read_retry_count as usize,
-            sample_rate_hz: rate,
-            duration_ms: Some(tp.signal_stability.data_collection_duration_ms),
-        },
-        LandingGate {
-            index: current,
-            setpoint: tp.initial_z_setpoint_a,
-            tolerance: tp.timing.landing_tolerance,
-            num_samples: samples,
-            timeout_ms: tp.timing.landing_timeout_ms,
-            sample_rate_hz: rate,
-        },
-    )
+/// What the run's landings are judged by, on `current`.
+fn landing(config: &AppConfig, current: SignalIndex) -> LandingGate {
+    LandingGate::from_config(config, current, config.tip_prep.initial_z_setpoint_a)
 }
 
 // ============================================================================

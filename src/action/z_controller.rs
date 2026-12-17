@@ -8,6 +8,7 @@ use crate::action::signals::{
 };
 use crate::action::util::Wait;
 use crate::action::{Action, ActionContext, ActionOutput};
+use crate::config::AppConfig;
 use crate::controllers::ControllerId;
 use crate::signal_registry::SignalIndex;
 use crate::spm_controller::{Capability, ZControllerStatus};
@@ -317,6 +318,21 @@ pub struct LandingGate {
     /// Rate the samples arrive at when the controller has not measured its
     /// own; turns the per-sample slope into a drift per second.
     pub sample_rate_hz: f64,
+}
+
+impl LandingGate {
+    /// The gate a config asks for, at the loop's `setpoint` on `index`.
+    pub fn from_config(config: &AppConfig, index: SignalIndex, setpoint: f64) -> Self {
+        let timing = &config.tip_prep.timing;
+        Self {
+            index,
+            setpoint,
+            tolerance: timing.landing_tolerance,
+            num_samples: config.data_acquisition.stable_signal_samples,
+            timeout_ms: timing.landing_timeout_ms,
+            sample_rate_hz: config.data_acquisition.sample_rate as f64,
+        }
+    }
 }
 
 impl LandingGate {

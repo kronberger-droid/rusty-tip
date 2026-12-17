@@ -9,7 +9,7 @@ use crate::spm_error::SpmError;
 
 use super::Outcome;
 use super::events::CleanupFailedEvent;
-use super::subsystems::{Bias, Drift, Motor, MultiPass, Presets, Scan, Signals, ZCtrl};
+use super::subsystems::{Bias, Drift, Motor, MultiPass, Presets, Scan, Signals, Tip, ZCtrl};
 
 /// `Unsupported` unless the controller has `cap`.
 pub(crate) fn require(controller: &dyn SpmController, cap: Capability) -> Result<(), SpmError> {
@@ -78,6 +78,14 @@ impl<'a> Rt<'a> {
     pub fn scan(&mut self) -> Result<Scan<'_, 'a>, SpmError> {
         self.require(Capability::Scanning)?;
         Ok(Scan { rt: self })
+    }
+
+    /// Moving the tip over the surface and shaping it. Requires
+    /// [`Capability::PiezoPosition`] and [`Capability::TipShaper`].
+    pub fn tip(&mut self) -> Result<Tip<'_, 'a>, SpmError> {
+        self.require(Capability::PiezoPosition)?;
+        self.require(Capability::TipShaper)?;
+        Ok(Tip { rt: self })
     }
 
     /// Piezo drift compensation. Requires [`Capability::DriftCompensation`].

@@ -1,0 +1,1271 @@
+{
+  "tool": "o_tip",
+  "kinds": [
+    {
+      "kind": "tip_prep/cycle",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One pulse cycle: what was fired, what was measured afterwards.\n\nThe GUI's status panel and pulse history are drawn from this.",
+        "properties": {
+          "cycle": {
+            "description": "1-based cycle number.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "elapsed_secs": {
+            "description": "Seconds since the budget clock started.",
+            "format": "double",
+            "type": "number"
+          },
+          "freq_shift": {
+            "description": "Frequency shift measured after the reposition, in Hz. Not a reading\nwhen the tip landed in contact, see [`ContactEvent`].",
+            "format": "double",
+            "type": "number"
+          },
+          "is_sharp": {
+            "description": "Whether `freq_shift` fell inside the sharp window.",
+            "type": "boolean"
+          },
+          "pulse_voltage": {
+            "description": "The pulse as fired, sign included, in volts.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "cycle",
+          "elapsed_secs",
+          "freq_shift",
+          "pulse_voltage",
+          "is_sharp"
+        ],
+        "title": "CycleEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "tip_prep/phase",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A change of phase: pulsing, or a step of the sharpness confirmation and\nstability check.",
+        "oneOf": [
+          {
+            "description": "The pulse cycles are running: at the start, and again after a\nconfirmation or stability check that did not end the run.",
+            "properties": {
+              "phase": {
+                "const": "pulsing",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Three reposition-and-read confirmations are starting.",
+            "properties": {
+              "phase": {
+                "const": "confirming",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Confirmed sharp; the bias sweeps are starting.",
+            "properties": {
+              "baseline_freq_shift": {
+                "description": "The confirmed frequency shift the final read is compared to, Hz.",
+                "format": "double",
+                "type": "number"
+              },
+              "phase": {
+                "const": "stability_check",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase",
+              "baseline_freq_shift"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The final read stayed within the allowed change: the tip is done.",
+            "properties": {
+              "final_freq_shift": {
+                "format": "double",
+                "type": "number"
+              },
+              "phase": {
+                "const": "stable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase",
+              "final_freq_shift"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The final read moved past the allowed change.",
+            "properties": {
+              "change": {
+                "description": "`|final - baseline|`, Hz.",
+                "format": "double",
+                "type": "number"
+              },
+              "final_freq_shift": {
+                "format": "double",
+                "type": "number"
+              },
+              "phase": {
+                "const": "unstable",
+                "type": "string"
+              },
+              "threshold": {
+                "description": "The configured allowed change, Hz.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "phase",
+              "final_freq_shift",
+              "change",
+              "threshold"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "PhaseEvent"
+      }
+    },
+    {
+      "kind": "tip_prep/max_pulse",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The maximum-voltage pulse fired after a failed stability check, with the\ntip still engaged from the final read.",
+        "properties": {
+          "pulse_voltage": {
+            "description": "The pulse as fired, sign included, in volts.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "pulse_voltage"
+        ],
+        "title": "MaxPulseEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "tip_prep/contact",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The frequency shift sat at the PLL's limit or was frozen, so the tip is\ntaken to be in contact. One per site.",
+        "properties": {
+          "freq_shift": {
+            "description": "Mean of the batch, in Hz.",
+            "format": "double",
+            "type": "number"
+          },
+          "frozen": {
+            "description": "Whether most of the batch was one exact value.",
+            "type": "boolean"
+          },
+          "in_a_row": {
+            "description": "Sites in contact in a row, this one included. At the configured\nnumber the tip backs off and pulses.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limit_hz": {
+            "description": "Largest shift the PLL can follow, in Hz, unless the controller\ncould not say.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "freq_shift",
+          "frozen",
+          "in_a_row"
+        ],
+        "title": "ContactEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "tip_prep/config_reloaded",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The run switched to a config handed to it while running, between two\npulse cycles.",
+        "properties": {
+          "after_cycle": {
+            "description": "The last cycle run on the config before, 0 before the first.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "config": {
+            "description": "The config as applied, the run's own setup kept."
+          },
+          "kept": {
+            "description": "Paths of the fields the sent config changed but the run kept, as\nthey describe its setup. They apply from the next run.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "after_cycle",
+          "config",
+          "kept"
+        ],
+        "title": "ConfigReloadedEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "controller/applied",
+      "schema": {
+        "$defs": {
+          "ControllerId": {
+            "description": "One controller on the machine.",
+            "oneOf": [
+              {
+                "description": "The Z feedback loop. Nanonis defines several and runs one; which\none is the `active` parameter.",
+                "properties": {
+                  "kind": {
+                    "const": "z",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The PLL's oscillation amplitude loop, per modulator (1 or 2).",
+                "properties": {
+                  "kind": {
+                    "const": "pll_amplitude",
+                    "type": "string"
+                  },
+                  "modulator": {
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "modulator"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The PLL's phase loop, which tracks the resonance, per modulator.",
+                "properties": {
+                  "kind": {
+                    "const": "pll_phase",
+                    "type": "string"
+                  },
+                  "modulator": {
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "modulator"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ControllerParams": {
+            "description": "The parameters of one controller, whichever kind it is.",
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ZControllerParams",
+                "properties": {
+                  "kind": {
+                    "const": "z",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "$ref": "#/$defs/PllAmplitudeParams",
+                "properties": {
+                  "kind": {
+                    "const": "pll_amplitude",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "$ref": "#/$defs/PllPhaseParams",
+                "properties": {
+                  "kind": {
+                    "const": "pll_phase",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "PllAmplitudeParams": {
+            "description": "The PLL amplitude loop: keeps the oscillation amplitude at a setpoint\nby driving the excitation.",
+            "properties": {
+              "bandwidth_hz": {
+                "default": 100.0,
+                "description": "Demodulator bandwidth of the amplitude signal.",
+                "format": "double",
+                "type": "number",
+                "x-unit": "Hz"
+              },
+              "p_gain_v_m": {
+                "default": 100000.0,
+                "description": "Proportional gain, excitation volts per metre of amplitude error.",
+                "format": "double",
+                "type": "number",
+                "x-unit": "V/m"
+              },
+              "setpoint_m": {
+                "default": 1e-10,
+                "description": "Oscillation amplitude to hold.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "pm",
+                "x-unit": "m"
+              },
+              "time_constant_s": {
+                "default": 0.001,
+                "description": "Time constant; the integral gain is P over this.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "ms",
+                "x-unit": "s"
+              }
+            },
+            "type": "object"
+          },
+          "PllPhaseParams": {
+            "description": "The PLL phase loop: keeps the phase at its reference by shifting the\nexcitation frequency, which is what makes the frequency shift a signal.",
+            "properties": {
+              "bandwidth_hz": {
+                "default": 100.0,
+                "description": "Demodulator bandwidth of the phase signal.",
+                "format": "double",
+                "type": "number",
+                "x-unit": "Hz"
+              },
+              "p_gain_hz_deg": {
+                "default": 1.0,
+                "description": "Proportional gain, hertz of frequency shift per degree of phase error.",
+                "format": "double",
+                "type": "number",
+                "x-unit": "Hz/°"
+              },
+              "time_constant_s": {
+                "default": 0.001,
+                "description": "Time constant; the integral gain is P over this.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "ms",
+                "x-unit": "s"
+              }
+            },
+            "type": "object"
+          },
+          "ZControllerParams": {
+            "description": "The Z-controller's settable parameters. The setpoint is in the unit of\nthe active controller's input signal, amperes for a current loop and\nhertz for a frequency-shift loop, which is why it carries no unit here;\n[`input`](Self::input) says which from the active controller's name.",
+            "properties": {
+              "active": {
+                "default": "",
+                "description": "Which of the defined controllers runs, by name from the list the\nreading carries. Empty leaves the active one as it is.",
+                "type": "string"
+              },
+              "limits_enabled": {
+                "default": false,
+                "description": "Whether the Z position limits below apply.",
+                "type": "boolean"
+              },
+              "limits_m": {
+                "default": [
+                  0.0,
+                  0.0
+                ],
+                "description": "Z position limits, low then high, as a range is written. Nanonis\nsends and takes them high first; the controller turns them round. A\nfile may give them either way, since the low limit is the smaller:\npresets saved high first still load as they were meant. Without\n`limits_enabled` these read as the piezo range and a write is\nignored.",
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  {
+                    "format": "double",
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "x-display-unit": "nm",
+                "x-enabled-by": "limits_enabled",
+                "x-unit": "m"
+              },
+              "p_gain_m": {
+                "default": 2e-10,
+                "description": "Proportional gain: how far Z moves per unit of error.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "pm",
+                "x-unit": "m"
+              },
+              "setpoint": {
+                "default": 5e-11,
+                "description": "Setpoint, in the input signal's own unit.",
+                "format": "double",
+                "type": "number"
+              },
+              "switch_off_delay_s": {
+                "default": 0.0,
+                "description": "Z is averaged over this before the loop switches off, so the\nparked position is reproducible.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "ms",
+                "x-unit": "s"
+              },
+              "time_constant_s": {
+                "default": 0.001,
+                "description": "Time constant; the integral gain is P over this.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "ms",
+                "x-unit": "s"
+              },
+              "tip_lift_m": {
+                "default": 0.0,
+                "description": "Retract by this much when the loop is switched off.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "nm",
+                "x-unit": "m"
+              },
+              "withdraw_rate_m_s": {
+                "default": null,
+                "description": "Slew rate of a withdraw. Unset is unlimited, which the module\nshows as `Inf`; a JSON number cannot be infinite, so it is an\noption here.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "x-display-unit": "nm/s",
+                "x-unit": "m/s"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One controller written: what it held before and what it holds now,\nread back after the write, so a clamped or refused value shows.",
+        "properties": {
+          "after": {
+            "$ref": "#/$defs/ControllerParams"
+          },
+          "before": {
+            "$ref": "#/$defs/ControllerParams"
+          },
+          "id": {
+            "$ref": "#/$defs/ControllerId"
+          }
+        },
+        "required": [
+          "id",
+          "before",
+          "after"
+        ],
+        "title": "ControllerAppliedEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "controller/read",
+      "schema": {
+        "$defs": {
+          "ControllerId": {
+            "description": "One controller on the machine.",
+            "oneOf": [
+              {
+                "description": "The Z feedback loop. Nanonis defines several and runs one; which\none is the `active` parameter.",
+                "properties": {
+                  "kind": {
+                    "const": "z",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The PLL's oscillation amplitude loop, per modulator (1 or 2).",
+                "properties": {
+                  "kind": {
+                    "const": "pll_amplitude",
+                    "type": "string"
+                  },
+                  "modulator": {
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "modulator"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The PLL's phase loop, which tracks the resonance, per modulator.",
+                "properties": {
+                  "kind": {
+                    "const": "pll_phase",
+                    "type": "string"
+                  },
+                  "modulator": {
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "modulator"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ControllerParams": {
+            "description": "The parameters of one controller, whichever kind it is.",
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ZControllerParams",
+                "properties": {
+                  "kind": {
+                    "const": "z",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "$ref": "#/$defs/PllAmplitudeParams",
+                "properties": {
+                  "kind": {
+                    "const": "pll_amplitude",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "$ref": "#/$defs/PllPhaseParams",
+                "properties": {
+                  "kind": {
+                    "const": "pll_phase",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "PllAmplitudeParams": {
+            "description": "The PLL amplitude loop: keeps the oscillation amplitude at a setpoint\nby driving the excitation.",
+            "properties": {
+              "bandwidth_hz": {
+                "default": 100.0,
+                "description": "Demodulator bandwidth of the amplitude signal.",
+                "format": "double",
+                "type": "number",
+                "x-unit": "Hz"
+              },
+              "p_gain_v_m": {
+                "default": 100000.0,
+                "description": "Proportional gain, excitation volts per metre of amplitude error.",
+                "format": "double",
+                "type": "number",
+                "x-unit": "V/m"
+              },
+              "setpoint_m": {
+                "default": 1e-10,
+                "description": "Oscillation amplitude to hold.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "pm",
+                "x-unit": "m"
+              },
+              "time_constant_s": {
+                "default": 0.001,
+                "description": "Time constant; the integral gain is P over this.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "ms",
+                "x-unit": "s"
+              }
+            },
+            "type": "object"
+          },
+          "PllPhaseParams": {
+            "description": "The PLL phase loop: keeps the phase at its reference by shifting the\nexcitation frequency, which is what makes the frequency shift a signal.",
+            "properties": {
+              "bandwidth_hz": {
+                "default": 100.0,
+                "description": "Demodulator bandwidth of the phase signal.",
+                "format": "double",
+                "type": "number",
+                "x-unit": "Hz"
+              },
+              "p_gain_hz_deg": {
+                "default": 1.0,
+                "description": "Proportional gain, hertz of frequency shift per degree of phase error.",
+                "format": "double",
+                "type": "number",
+                "x-unit": "Hz/°"
+              },
+              "time_constant_s": {
+                "default": 0.001,
+                "description": "Time constant; the integral gain is P over this.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "ms",
+                "x-unit": "s"
+              }
+            },
+            "type": "object"
+          },
+          "ZControllerParams": {
+            "description": "The Z-controller's settable parameters. The setpoint is in the unit of\nthe active controller's input signal, amperes for a current loop and\nhertz for a frequency-shift loop, which is why it carries no unit here;\n[`input`](Self::input) says which from the active controller's name.",
+            "properties": {
+              "active": {
+                "default": "",
+                "description": "Which of the defined controllers runs, by name from the list the\nreading carries. Empty leaves the active one as it is.",
+                "type": "string"
+              },
+              "limits_enabled": {
+                "default": false,
+                "description": "Whether the Z position limits below apply.",
+                "type": "boolean"
+              },
+              "limits_m": {
+                "default": [
+                  0.0,
+                  0.0
+                ],
+                "description": "Z position limits, low then high, as a range is written. Nanonis\nsends and takes them high first; the controller turns them round. A\nfile may give them either way, since the low limit is the smaller:\npresets saved high first still load as they were meant. Without\n`limits_enabled` these read as the piezo range and a write is\nignored.",
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  {
+                    "format": "double",
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "x-display-unit": "nm",
+                "x-enabled-by": "limits_enabled",
+                "x-unit": "m"
+              },
+              "p_gain_m": {
+                "default": 2e-10,
+                "description": "Proportional gain: how far Z moves per unit of error.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "pm",
+                "x-unit": "m"
+              },
+              "setpoint": {
+                "default": 5e-11,
+                "description": "Setpoint, in the input signal's own unit.",
+                "format": "double",
+                "type": "number"
+              },
+              "switch_off_delay_s": {
+                "default": 0.0,
+                "description": "Z is averaged over this before the loop switches off, so the\nparked position is reproducible.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "ms",
+                "x-unit": "s"
+              },
+              "time_constant_s": {
+                "default": 0.001,
+                "description": "Time constant; the integral gain is P over this.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "ms",
+                "x-unit": "s"
+              },
+              "tip_lift_m": {
+                "default": 0.0,
+                "description": "Retract by this much when the loop is switched off.",
+                "format": "double",
+                "type": "number",
+                "x-display-unit": "nm",
+                "x-unit": "m"
+              },
+              "withdraw_rate_m_s": {
+                "default": null,
+                "description": "Slew rate of a withdraw. Unset is unlimited, which the module\nshows as `Inf`; a JSON number cannot be infinite, so it is an\noption here.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "x-display-unit": "nm/s",
+                "x-unit": "m/s"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What a read gives back: the parameters and what cannot be written.",
+        "properties": {
+          "available": {
+            "default": [],
+            "description": "For the Z-controller, the controllers Nanonis has defined, in the\norder the module lists them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "enabled": {
+            "description": "Whether the loop is on.",
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/$defs/ControllerId"
+          },
+          "params": {
+            "$ref": "#/$defs/ControllerParams"
+          },
+          "status": {
+            "default": "",
+            "description": "The module's status word where it has one (`on`, `off`, `hold`,\n`safe tip`, `withdrawing`); empty otherwise.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "params",
+          "enabled"
+        ],
+        "title": "ControllerReading",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "routine/cleanup_failed",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A `guarded` body failed and so did its cleanup. The body's error is what\nthe run reports; this is the only record of the cleanup's.",
+        "properties": {
+          "body_error": {
+            "type": "string"
+          },
+          "cleanup_error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "body_error",
+          "cleanup_error"
+        ],
+        "title": "CleanupFailedEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "routine/panicked",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The routine panicked. The tip was withdrawn and the controller torn down\nbefore the panic was re-raised.",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "routine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "routine",
+          "message"
+        ],
+        "title": "PanickedEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "routine/finished",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One routine of a job that runs several is over. The outcome and the\ndetail are spelled as in `run_finished`.",
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "routine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "routine",
+          "outcome",
+          "duration_s"
+        ],
+        "title": "FinishedEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "routine/stream_dump",
+      "schema": {
+        "$defs": {
+          "StreamSnapshot": {
+            "description": "The data stream's buffer as it stood at one moment, one column per signal.\n\nTaken on the way out of a run so the log keeps the last seconds of signal\nbefore the end, which is where a safe-tip trip or a crash shows.",
+            "properties": {
+              "columns": {
+                "description": "One column per entry of `signals`, each as long as `t_s`.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "signals": {
+                "description": "Signal index of each column, in column order. The run header maps\nindices to names.",
+                "items": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "t_s": {
+                "description": "Time of each sample in seconds relative to the snapshot, so all\nvalues are zero or negative and the last one is the newest sample.",
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "signals",
+              "t_s",
+              "columns"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The data stream's buffer at the end of the run, written after the final\nwithdraw and before teardown stops the stream. The default buffer holds\n10 000 frames: the last 20 s at 500 Hz, 10 s at 1 kHz, either way enough\nto cover whatever ended the run.",
+        "properties": {
+          "stream": {
+            "$ref": "#/$defs/StreamSnapshot"
+          }
+        },
+        "required": [
+          "stream"
+        ],
+        "title": "StreamDumpEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "routine/settings_loaded",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A settings file was loaded into the controller during the run. The load\noutlives the run: whatever it set stays set for the rest of the session.",
+        "properties": {
+          "path": {
+            "description": "The path as the routine gave it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "SettingsLoadedEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "routine/layout_loaded",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A layout file was loaded into the controller during the run.",
+        "properties": {
+          "path": {
+            "description": "The path as the routine gave it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "LayoutLoadedEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "pickup/state",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The routine entered a state. In order they are the path of the run.",
+        "oneOf": [
+          {
+            "description": "Scan and look for bands, in this many-th area.",
+            "properties": {
+              "area": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "const": "overview",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "area"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Dip at one of the `of` spots the overview gave.",
+            "properties": {
+              "dip": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "of": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "site": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "const": "dip",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "site",
+              "of",
+              "dip"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Scan again with the tip the dip made.",
+            "properties": {
+              "state": {
+                "const": "check",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "StateEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "pickup/dip",
+      "schema": {
+        "$defs": {
+          "StreamSnapshot": {
+            "description": "The data stream's buffer as it stood at one moment, one column per signal.\n\nTaken on the way out of a run so the log keeps the last seconds of signal\nbefore the end, which is where a safe-tip trip or a crash shows.",
+            "properties": {
+              "columns": {
+                "description": "One column per entry of `signals`, each as long as `t_s`.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "signals": {
+                "description": "Signal index of each column, in column order. The run header maps\nindices to names.",
+                "items": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "t_s": {
+                "description": "Time of each sample in seconds relative to the snapshot, so all\nvalues are zero or negative and the last one is the newest sample.",
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "signals",
+              "t_s",
+              "columns"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One dip, and what the frequency shift said before and after it.",
+        "properties": {
+          "after_hz": {
+            "format": "double",
+            "type": "number"
+          },
+          "after_stable": {
+            "description": "Whether the reading after the dip passed the noise and drift gates.",
+            "type": "boolean"
+          },
+          "before_hz": {
+            "description": "Frequency shift in Hz, at this spot with the loop closed.",
+            "format": "double",
+            "type": "number"
+          },
+          "depth_m": {
+            "description": "How far past the height the Z loop held, in metres.",
+            "format": "double",
+            "type": "number"
+          },
+          "trace": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StreamSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The stream during the dip, where there is one. A jump of the\nfrequency shift in it may show the pickup itself; nothing is decided\nby it yet."
+          },
+          "x_m": {
+            "description": "Where, in metres.",
+            "format": "double",
+            "type": "number"
+          },
+          "y_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x_m",
+          "y_m",
+          "depth_m",
+          "before_hz",
+          "after_hz",
+          "after_stable"
+        ],
+        "title": "DipEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "pickup/scan",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A finished scan, an overview or a check.",
+        "properties": {
+          "mean_freq_shift_hz": {
+            "description": "Mean frequency shift of the trace, in Hz.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "mean_freq_shift_hz"
+        ],
+        "title": "ScanEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "pickup/close_up",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Where the close-up of the tip belongs: on a band of the check scan, clear\nof the dips. The close-up itself is not taken yet. Missing when there is\nno room for it.",
+        "properties": {
+          "angle_deg": {
+            "description": "Clockwise.",
+            "format": "double",
+            "type": "number"
+          },
+          "height_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "width_m": {
+            "description": "Across the rows and along them, in metres.",
+            "format": "double",
+            "type": "number"
+          },
+          "x_m": {
+            "description": "Center of the frame, in metres.",
+            "format": "double",
+            "type": "number"
+          },
+          "y_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x_m",
+          "y_m",
+          "width_m",
+          "height_m",
+          "angle_deg"
+        ],
+        "title": "CloseUpEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "pickup/end",
+      "schema": {
+        "$defs": {
+          "PickupEnd": {
+            "description": "How a pickup ends.",
+            "oneOf": [
+              {
+                "const": "passed",
+                "description": "A dip changed the tip, and it is still good enough to scan with.",
+                "type": "string"
+              },
+              {
+                "const": "contact",
+                "description": "In contact, which only tip prep gets out of.",
+                "type": "string"
+              },
+              {
+                "const": "out_of_range",
+                "description": "A dip changed the tip to one out of range.",
+                "type": "string"
+              },
+              {
+                "const": "no_change",
+                "description": "No dip changed the tip, at any spot and depth.",
+                "type": "string"
+              },
+              {
+                "const": "no_bands",
+                "description": "No band in any area.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "How the pickup ended. Missing when a budget, a stop or an error did it.",
+        "properties": {
+          "end": {
+            "$ref": "#/$defs/PickupEnd"
+          },
+          "needs_tip_prep": {
+            "description": "Whether tip prep has to run before the next try.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "end",
+          "needs_tip_prep"
+        ],
+        "title": "EndEvent",
+        "type": "object"
+      }
+    }
+  ]
+}

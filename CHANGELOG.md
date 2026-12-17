@@ -8,6 +8,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- The pickup logs where a close-up of the tip belongs (`pickup/close_up`): a frame laid onto a band of the check scan, with its lines across the rows, as wide as the band and `close_up_margin_m` to either side, and clear of the dips.
+  The close-up itself is not taken yet.
+- **Breaking (library):** `analyzer::rows::Band` has a `width`, which every `RowFinder` has to give.
+- **`o-tip`, a new binary: one tip, unattended.**
+  It runs tip prep until the tip is sharp and then the pickup, and goes back to tip prep whenever the pickup says the tip needs it.
+  After a pickup in which no dip changed the tip, that tip prep pulses at least once (`TipPrep::pulse_first`).
+  It ends with the first tip that passes, when no CuOx band is found, when tip prep gives up, after `max_rounds`, or after `max_duration_secs` for the whole job.
+  The config is a tip-prep config with the tables `[pickup]` and `[o_tip]`, see `configs/o_tip.toml`; limits that do not allow what the pickup is set to do end the job before the first pulse.
+  Tested on the mock only.
+  In the library it is `o_tip::OTipJob`.
+- `routine::run_part` runs one of several routines of a job, and `GuardedController::within_limits` judges the depth of a dip too.
+- **The pickup routine, up to the scan after the dip.**
+  `pickup::Pickup` dips a sharp tip into a band of CuOx rows until its frequency shift changes, deeper with every miss and then at the next spot, and checks on a scan that the mean shift is still in range.
+  `Pickup::end` says how it ended and whether tip prep has to run next; the log has every state and dip.
+  It needs a limits file whose `max_dip_m` allows the deepest dip.
+  `analyzer::rows::RowFinder` is the trait for what finds the bands.
+  Tested on the mock only.
+- `Rt::tip` moves the tip, dips it and runs the Tip Shaper, and `Rt::scan` can place the frame, set the buffer, run one scan to its end and read its pixels.
+- **Breaking (library):** `Outcome` has a new variant, `NotReached`, for a routine that ended by itself without reaching its goal; the log spells it `not_reached`.
 - **`cuox-finder` reads `.sxm` scans and marks the CuOx rows pixel by pixel.**
   `CuoxMaskFinder` finds several rows of different width, rows that end in the frame, and says when there are none.
   `--overlay` and `--mask` write pictures to check it by.

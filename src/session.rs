@@ -314,12 +314,8 @@ impl SessionStatus {
 /// ```ignore
 /// impl Job for TipPrepJob {
 ///     fn run(&mut self, cx: JobCx<'_>) -> Result<Outcome, SpmError> {
-///         let fs = cx.registry.get_by_name("freq shift")
-///             .ok_or_else(|| SpmError::Workflow("no freq shift signal".into()))?
-///             .signal_index();
-///         let current = cx.registry.get_by_name("current")
-///             .ok_or_else(|| SpmError::Workflow("no current signal".into()))?
-///             .signal_index();
+///         let fs = cx.registry.require("freq shift")?;
+///         let current = cx.registry.require("current")?;
 ///         let mut routine = TipPrep::new(&self.config, fs, current);
 ///         run_routine(cx.controller, cx.events, cx.shutdown, &mut routine)
 ///     }

@@ -67,13 +67,14 @@ mod rt;
 mod subsystems;
 
 pub use events::{
-    CleanupFailedEvent, LayoutLoadedEvent, PanickedEvent, SettingsLoadedEvent, StreamDumpEvent,
-    log_schema,
+    CleanupFailedEvent, FinishedEvent, LayoutLoadedEvent, PanickedEvent, SettingsLoadedEvent,
+    StreamDumpEvent, log_schema,
 };
 pub(crate) use rt::require;
 pub use rt::{Cycles, Rt};
 pub use subsystems::{
-    Bias, LandingGate, Motor, Presets, RepositionSpec, Scan, Signals, StableReadSpec, ZCtrl,
+    Bias, DipSpec, LandingGate, Motor, Presets, RepositionSpec, Scan, Signals, StableReadSpec, Tip,
+    ZCtrl,
 };
 
 use std::panic::{self, AssertUnwindSafe};
@@ -100,6 +101,9 @@ pub enum Outcome {
     CycleLimit(usize),
     /// The time budget ran out first, the routine's own or the run's.
     TimedOut(Duration),
+    /// The routine ended by itself without reaching its goal, for this
+    /// reason.
+    NotReached(&'static str),
 }
 
 /// How the harness leaves the tip when a routine ends, whatever the outcome.
@@ -209,13 +213,14 @@ impl Outcome {
     }
 
     /// The outcome as the log spells it (`completed`, `stopped_by_user`,
-    /// `cycle_limit`, `timed_out`), with the detail a budget outcome carries.
+    /// `cycle_limit`, `timed_out`, `not_reached`), with the detail it carries.
     pub fn log_name(&self) -> (&'static str, Option<String>) {
         match self {
             Outcome::Completed => ("completed", None),
             Outcome::StoppedByUser => ("stopped_by_user", None),
             Outcome::CycleLimit(n) => ("cycle_limit", Some(n.to_string())),
             Outcome::TimedOut(d) => ("timed_out", Some(format!("{:.0}s", d.as_secs_f64()))),
+            Outcome::NotReached(reason) => ("not_reached", Some((*reason).to_string())),
         }
     }
 }
@@ -288,14 +293,56 @@ pub fn run_routine(
     shutdown: &ShutdownFlag,
     routine: &mut dyn Routine,
 ) -> Result<Outcome, SpmError> {
+    run_with(
+        controller,
+        events,
+        shutdown,
+        routine,
+        |_, outcome, detail, duration| Event::run_finished(outcome, detail, duration),
+    )
+}
+
+/// [`run_routine`] for one of several routines of a job. The log says how it
+/// ended with a [`FinishedEvent`], since `run_finished` is for the whole job.
+pub fn run_part(
+    controller: &mut GuardedController,
+    events: &EventBus,
+    shutdown: &ShutdownFlag,
+    routine: &mut dyn Routine,
+) -> Result<Outcome, SpmError> {
+    run_with(
+        controller,
+        events,
+        shutdown,
+        routine,
+        |routine, outcome, detail, duration| {
+            Event::typed(&FinishedEvent {
+                routine: routine.into(),
+                outcome: outcome.into(),
+                detail,
+                duration_s: duration.as_secs_f64(),
+            })
+        },
+    )
+}
+
+/// `finished` makes the event about the ending out of the routine's name, the
+/// outcome, its detail and the duration.
+fn run_with(
+    controller: &mut GuardedController,
+    events: &EventBus,
+    shutdown: &ShutdownFlag,
+    routine: &mut dyn Routine,
+    finished: fn(&str, &str, Option<String>, Duration) -> Event,
+) -> Result<Outcome, SpmError> {
     let started = Instant::now();
+    let name = routine.name().to_string();
+    let finish = |outcome: &str, detail| {
+        events.emit(finished(&name, outcome, detail, started.elapsed()));
+    };
     controller.prepare()?;
     let never_started = |e: SpmError| {
-        events.emit(Event::run_finished(
-            "error",
-            Some(e.to_string()),
-            started.elapsed(),
-        ));
+        finish("error", Some(e.to_string()));
         Err(e)
     };
 
@@ -396,7 +443,7 @@ pub fn run_routine(
         Ok(Err(e)) => ("error", Some(e.to_string())),
         Err(payload) => ("panicked", Some(panic_message(&**payload))),
     };
-    events.emit(Event::run_finished(outcome, detail, started.elapsed()));
+    finish(outcome, detail);
     // Hardware is restored; a panic goes back to the caller untouched.
     caught.unwrap_or_else(|payload| panic::resume_unwind(payload))
 }

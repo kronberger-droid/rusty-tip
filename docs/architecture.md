@@ -125,6 +125,8 @@ The format is in [experiment-log.md](experiment-log.md), and `rt-log` reads it b
 | `routine` | the harness: `Routine`, `Rt`, `run_routine`, `Outcome`, `ExitPolicy`, `RunSetup` |
 | `session` | connection + job runner + session thread |
 | `tip_prep` | the tip-preparation routine, its pulse strategies, reload and events |
+| `pickup` | the pickup routine: its transition table, its states on the instrument, finding bands, events |
+| `o_tip` | the job that joins tip prep and pickup, and its config |
 | `drift` | Z-drift measurement and compensation as a routine |
 | `controllers` | feedback-loop parameter sets (Z, PLL) and their jobs |
 | `operating_point` | named loop settings + bias + scan frame, capture and apply |

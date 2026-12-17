@@ -1,0 +1,459 @@
+{
+  "tool": "pickup",
+  "kinds": [
+    {
+      "kind": "pickup/state",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The routine entered a state. In order they are the path of the run.",
+        "oneOf": [
+          {
+            "description": "Scan and look for bands, in this many-th area.",
+            "properties": {
+              "area": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "const": "overview",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "area"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Dip at one of the `of` spots the overview gave.",
+            "properties": {
+              "dip": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "of": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "site": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "const": "dip",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "site",
+              "of",
+              "dip"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Scan again with the tip the dip made.",
+            "properties": {
+              "state": {
+                "const": "check",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "StateEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "pickup/dip",
+      "schema": {
+        "$defs": {
+          "StreamSnapshot": {
+            "description": "The data stream's buffer as it stood at one moment, one column per signal.\n\nTaken on the way out of a run so the log keeps the last seconds of signal\nbefore the end, which is where a safe-tip trip or a crash shows.",
+            "properties": {
+              "columns": {
+                "description": "One column per entry of `signals`, each as long as `t_s`.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "signals": {
+                "description": "Signal index of each column, in column order. The run header maps\nindices to names.",
+                "items": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "t_s": {
+                "description": "Time of each sample in seconds relative to the snapshot, so all\nvalues are zero or negative and the last one is the newest sample.",
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "signals",
+              "t_s",
+              "columns"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One dip, and what the frequency shift said before and after it.",
+        "properties": {
+          "after_hz": {
+            "format": "double",
+            "type": "number"
+          },
+          "after_stable": {
+            "description": "Whether the reading after the dip passed the noise and drift gates.",
+            "type": "boolean"
+          },
+          "before_hz": {
+            "description": "Frequency shift in Hz, at this spot with the loop closed.",
+            "format": "double",
+            "type": "number"
+          },
+          "depth_m": {
+            "description": "How far past the height the Z loop held, in metres.",
+            "format": "double",
+            "type": "number"
+          },
+          "trace": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StreamSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The stream during the dip, where there is one. A jump of the\nfrequency shift in it may show the pickup itself; nothing is decided\nby it yet."
+          },
+          "x_m": {
+            "description": "Where, in metres.",
+            "format": "double",
+            "type": "number"
+          },
+          "y_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x_m",
+          "y_m",
+          "depth_m",
+          "before_hz",
+          "after_hz",
+          "after_stable"
+        ],
+        "title": "DipEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "pickup/scan",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A finished scan, an overview or a check.",
+        "properties": {
+          "mean_freq_shift_hz": {
+            "description": "Mean frequency shift of the trace, in Hz.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "mean_freq_shift_hz"
+        ],
+        "title": "ScanEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "pickup/close_up",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Where the close-up of the tip belongs: on a band of the check scan, clear\nof the dips. The close-up itself is not taken yet. Missing when there is\nno room for it.",
+        "properties": {
+          "angle_deg": {
+            "description": "Clockwise.",
+            "format": "double",
+            "type": "number"
+          },
+          "height_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "width_m": {
+            "description": "Across the rows and along them, in metres.",
+            "format": "double",
+            "type": "number"
+          },
+          "x_m": {
+            "description": "Center of the frame, in metres.",
+            "format": "double",
+            "type": "number"
+          },
+          "y_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x_m",
+          "y_m",
+          "width_m",
+          "height_m",
+          "angle_deg"
+        ],
+        "title": "CloseUpEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "pickup/end",
+      "schema": {
+        "$defs": {
+          "PickupEnd": {
+            "description": "How a pickup ends.",
+            "oneOf": [
+              {
+                "const": "passed",
+                "description": "A dip changed the tip, and it is still good enough to scan with.",
+                "type": "string"
+              },
+              {
+                "const": "contact",
+                "description": "In contact, which only tip prep gets out of.",
+                "type": "string"
+              },
+              {
+                "const": "out_of_range",
+                "description": "A dip changed the tip to one out of range.",
+                "type": "string"
+              },
+              {
+                "const": "no_change",
+                "description": "No dip changed the tip, at any spot and depth.",
+                "type": "string"
+              },
+              {
+                "const": "no_bands",
+                "description": "No band in any area.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "How the pickup ended. Missing when a budget, a stop or an error did it.",
+        "properties": {
+          "end": {
+            "$ref": "#/$defs/PickupEnd"
+          },
+          "needs_tip_prep": {
+            "description": "Whether tip prep has to run before the next try.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "end",
+          "needs_tip_prep"
+        ],
+        "title": "EndEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "routine/cleanup_failed",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A `guarded` body failed and so did its cleanup. The body's error is what\nthe run reports; this is the only record of the cleanup's.",
+        "properties": {
+          "body_error": {
+            "type": "string"
+          },
+          "cleanup_error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "body_error",
+          "cleanup_error"
+        ],
+        "title": "CleanupFailedEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "routine/panicked",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The routine panicked. The tip was withdrawn and the controller torn down\nbefore the panic was re-raised.",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "routine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "routine",
+          "message"
+        ],
+        "title": "PanickedEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "routine/finished",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One routine of a job that runs several is over. The outcome and the\ndetail are spelled as in `run_finished`.",
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "routine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "routine",
+          "outcome",
+          "duration_s"
+        ],
+        "title": "FinishedEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "routine/stream_dump",
+      "schema": {
+        "$defs": {
+          "StreamSnapshot": {
+            "description": "The data stream's buffer as it stood at one moment, one column per signal.\n\nTaken on the way out of a run so the log keeps the last seconds of signal\nbefore the end, which is where a safe-tip trip or a crash shows.",
+            "properties": {
+              "columns": {
+                "description": "One column per entry of `signals`, each as long as `t_s`.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "signals": {
+                "description": "Signal index of each column, in column order. The run header maps\nindices to names.",
+                "items": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "t_s": {
+                "description": "Time of each sample in seconds relative to the snapshot, so all\nvalues are zero or negative and the last one is the newest sample.",
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "signals",
+              "t_s",
+              "columns"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The data stream's buffer at the end of the run, written after the final\nwithdraw and before teardown stops the stream. The default buffer holds\n10 000 frames: the last 20 s at 500 Hz, 10 s at 1 kHz, either way enough\nto cover whatever ended the run.",
+        "properties": {
+          "stream": {
+            "$ref": "#/$defs/StreamSnapshot"
+          }
+        },
+        "required": [
+          "stream"
+        ],
+        "title": "StreamDumpEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "routine/settings_loaded",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A settings file was loaded into the controller during the run. The load\noutlives the run: whatever it set stays set for the rest of the session.",
+        "properties": {
+          "path": {
+            "description": "The path as the routine gave it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "SettingsLoadedEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "routine/layout_loaded",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A layout file was loaded into the controller during the run.",
+        "properties": {
+          "path": {
+            "description": "The path as the routine gave it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "LayoutLoadedEvent",
+        "type": "object"
+      }
+    }
+  ]
+}

@@ -35,6 +35,7 @@ let outcome = run_tip_prep(
 ```
 
 `run_tip_prep` owns the run (prepare/teardown, Z home and safe-tip, withdraw and coarse retract on exit) and returns an `Outcome` — `Completed`, `StoppedByUser`, `CycleLimit`, or `TimedOut`.
+Other routines can also end with `NotReached` and a reason.
 A shutdown request is an expected ending, never an error.
 It consumes the controller, and dropping it is what stops the data stream; to run tip prep as one of several routines on one connection, build a `TipPrep` and call `run_routine` with a borrowed controller, or use a `Session` (below).
 
@@ -259,6 +260,10 @@ impl Job for TipPrepJob {
     }
 }
 ```
+
+A job that runs several routines calls `run_part` for each instead, since `run_finished` is for the whole job.
+What is known about the tip carries over from one to the next, so a routine that requires a sharp tip can follow tip prep.
+`o_tip::OTipJob` (`src/o_tip/mod.rs`) is the example.
 
 A job error or panic is reported and the session stays connected; a connection error marks it poisoned until `reconnect()`.
 `Session` is synchronous, so a test drives it against the mock; `session::spawn` puts one on its own thread behind `SessionCmd`/`SessionUpdate` channels, polling a few live readouts (bias, Z, current, frequency shift) while idle.

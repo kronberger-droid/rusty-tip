@@ -83,6 +83,16 @@ fn tip_prep_schema_matches_its_snapshot() {
 }
 
 #[test]
+fn pickup_schema_matches_its_snapshot() {
+    assert_schema_snapshot("pickup.schema.json", &rusty_tip::pickup::log_schema());
+}
+
+#[test]
+fn o_tip_schema_matches_its_snapshot() {
+    assert_schema_snapshot("o_tip.schema.json", &rusty_tip::o_tip::log_schema());
+}
+
+#[test]
 fn every_declared_kind_is_namespaced_and_unique() {
     let schema = log_schema();
     let mut seen = std::collections::HashSet::new();

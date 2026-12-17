@@ -147,6 +147,7 @@ fn main() {
         Ok(Outcome::TimedOut(d)) => {
             println!("outcome:  TimedOut after {:.0}s", d.as_secs_f64())
         }
+        Ok(Outcome::NotReached(reason)) => println!("outcome:  NotReached: {reason}"),
         Err(e) => println!("outcome:  Error — {e}"),
     }
 

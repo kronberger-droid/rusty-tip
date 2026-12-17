@@ -1,6 +1,7 @@
 pub mod cuox_mask;
 pub mod cuox_rows;
 pub mod rolling_ellipsoid;
+pub mod rows;
 
 pub use cuox_mask::CuoxMaskFinder;
 pub use cuox_rows::CuoxRowDetector;

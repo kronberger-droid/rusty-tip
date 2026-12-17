@@ -130,9 +130,9 @@ fn needs_bias(input: ZLoopInput) -> bool {
 
 /// No nearer to the surface than `max_m` past the height the loop held, and
 /// not at all while no limit is set.
-struct DipLimit {
-    max_m: Option<f64>,
-    toward: TowardSurface,
+pub(crate) struct DipLimit {
+    pub(crate) max_m: Option<f64>,
+    pub(crate) toward: TowardSurface,
 }
 
 impl Rule for DipLimit {

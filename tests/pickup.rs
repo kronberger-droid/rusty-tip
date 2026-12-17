@@ -1,0 +1,282 @@
+//! The pickup routine on the mock, from landing to its end.
+
+mod common;
+
+use std::sync::Arc;
+
+use nanonis_rs::Position;
+
+use common::{CURRENT, FREQ_SHIFT, Fixed, Z, guarded, inert, middle, plain, recorded};
+use rusty_tip::analyzer::cuox_rows::CuoxRowDetector;
+use rusty_tip::analyzer::rows::RowFinder;
+use rusty_tip::config::AppConfig;
+use rusty_tip::event::EventAccumulator;
+use rusty_tip::limits::Limits;
+use rusty_tip::machine_state::{Requirement, TipCondition, TowardSurface};
+use rusty_tip::mock_controller::{
+    DipOdds, DipRules, MockController, MockObservations, SurfaceScenario,
+};
+use rusty_tip::pickup::{
+    CloseUpEvent, DipEvent, EndEvent, Pickup, PickupConfig, PickupEnd, PickupSignals, State,
+    StateEvent,
+};
+use rusty_tip::routine::{Outcome, run_routine};
+use rusty_tip::shutdown::ShutdownFlag;
+use rusty_tip::spm_error::SpmError;
+
+fn config() -> PickupConfig {
+    PickupConfig {
+        scan_pixels: 64,
+        settle_ms: 0,
+        ramp_ms: 0,
+        ..PickupConfig::default()
+    }
+}
+
+struct Run {
+    result: Result<Outcome, SpmError>,
+    end: Option<PickupEnd>,
+    /// What the next routine of the job is told about the tip.
+    tip: Option<TipCondition>,
+    obs: MockObservations,
+    states: Vec<State>,
+    log: Arc<EventAccumulator>,
+}
+
+struct Setup {
+    scenario: SurfaceScenario,
+    config: PickupConfig,
+    finder: Box<dyn RowFinder>,
+    toward: TowardSurface,
+    max_dip_m: Option<f64>,
+    sharp: bool,
+}
+
+impl Setup {
+    fn new(dips: DipRules) -> Self {
+        Self {
+            scenario: plain().dips(dips),
+            config: config(),
+            finder: middle(64),
+            toward: TowardSurface::Decreasing,
+            max_dip_m: Some(800e-12),
+            sharp: true,
+        }
+    }
+
+    fn run(self) -> Run {
+        let mut app = AppConfig::default();
+        app.safety.z_toward_surface = self.toward;
+        let mock = MockController::builder()
+            .freq_shift_index(FREQ_SHIFT)
+            .surface(Z, self.scenario)
+            .z_toward_surface(self.toward)
+            .build();
+        let obs = mock.observations();
+        let mut controller = guarded(mock, &app.safety, self.max_dip_m);
+        if self.sharp {
+            controller.set_tip(TipCondition::Sharp);
+        }
+        let (log, events) = recorded();
+        let signals = PickupSignals {
+            z: Z,
+            freq_shift: FREQ_SHIFT,
+            current: CURRENT,
+        };
+        let mut pickup = Pickup::new(&app, self.config, signals, &*self.finder).unwrap();
+        let result = run_routine(&mut controller, &events, &ShutdownFlag::new(), &mut pickup);
+        let obs = obs.lock().clone();
+        Run {
+            result,
+            end: pickup.end(),
+            tip: controller.state().tip,
+            obs,
+            states: log.custom::<StateEvent>().iter().map(|e| e.state).collect(),
+            log,
+        }
+    }
+}
+
+fn depths_pm(obs: &MockObservations) -> Vec<i64> {
+    let pm = |m: f64| (m * 1e12).round() as i64;
+    obs.dips.iter().map(|dip| pm(dip.depth_m)).collect()
+}
+
+/// Whichever way Z counts: the wrong sign would never reach the surface.
+#[test]
+fn a_dip_that_picks_up_is_checked_and_passes() {
+    for toward in [TowardSurface::Decreasing, TowardSurface::Increasing] {
+        let run = Setup {
+            toward,
+            ..Setup::new(DipRules {
+                pickup: DipOdds::always(1.0),
+                ..inert()
+            })
+        }
+        .run();
+        assert_eq!(run.result.unwrap(), Outcome::Completed, "{toward:?}");
+        assert_eq!(run.end, Some(PickupEnd::Passed));
+        // Not told apart from a Cu tip, so not claimed.
+        assert_eq!(run.tip, None);
+        let first = State::Dip {
+            site: 0,
+            of: 3,
+            dip: 0,
+        };
+        assert_eq!(
+            run.states,
+            [State::Overview { area: 0 }, first, State::Check]
+        );
+        assert_eq!(depths_pm(&run.obs), [400]);
+        assert!(run.obs.dips[0].in_band);
+        assert_eq!(run.obs.tip, Some(TipCondition::Oxygen));
+        // On the band, 16 of 64 pixels wide, and off the mark in its middle.
+        let close_up = &run.log.custom::<CloseUpEvent>()[0];
+        assert!((close_up.width_m - 9e-9).abs() < 1e-14, "{close_up:?}");
+        assert!(close_up.x_m.abs() < 1e-14 && close_up.angle_deg == 0.0);
+        assert!((close_up.y_m - run.obs.dips[0].position.y).abs() >= 4e-9);
+    }
+}
+
+#[test]
+fn misses_go_deeper_then_to_the_next_spot() {
+    let run = Setup::new(inert()).run();
+    let end = run.end.unwrap();
+    assert_eq!(end, PickupEnd::NoChange);
+    assert_eq!(run.result.unwrap(), Outcome::NotReached(end.reason()));
+    let spot = [400, 500, 600, 700, 800];
+    assert_eq!(depths_pm(&run.obs), [spot, spot, spot].concat());
+    // Every one into fresh rows, and not into the mark of one before.
+    assert!(run.obs.dips.iter().all(|dip| dip.touched && dip.in_band));
+}
+
+#[test]
+fn a_damaged_tip_goes_back_to_tip_prep() {
+    let damaging = |stays_railed| {
+        let run = Setup::new(DipRules {
+            damage: DipOdds::always(1.0),
+            stays_railed,
+            ..inert()
+        })
+        .run();
+        assert!(run.log.custom::<EndEvent>()[0].needs_tip_prep);
+        assert!(run.obs.withdraw_count > 0);
+        assert_eq!(run.tip, Some(TipCondition::Damaged));
+        (run.end.unwrap(), run.states.len())
+    };
+    assert_eq!(damaging(0.0), (PickupEnd::OutOfRange, 3));
+    // Contact is noticed right after the dip, without another scan.
+    assert_eq!(damaging(1.0), (PickupEnd::Contact, 2));
+}
+
+#[test]
+fn without_a_band_it_moves_on_and_gives_up() {
+    let mut setup = Setup {
+        finder: Box::new(Fixed(Vec::new())),
+        ..Setup::new(inert())
+    };
+    setup.config.max_areas = 2;
+    let run = setup.run();
+    assert_eq!(run.end, Some(PickupEnd::NoBands));
+    let areas: Vec<State> = (0..2).map(|area| State::Overview { area }).collect();
+    assert_eq!(run.states, areas);
+    assert!(run.obs.dips.is_empty());
+    assert_eq!(run.tip, Some(TipCondition::Sharp), "nothing was done to it");
+}
+
+/// Before it scans, and not at the first dip that goes too far.
+#[test]
+fn a_limit_tighter_than_the_deepest_dip_ends_it_at_once() {
+    for max_dip_m in [None, Some(700e-12)] {
+        let run = Setup {
+            max_dip_m,
+            ..Setup::new(inert())
+        }
+        .run();
+        assert!(matches!(run.result, Err(SpmError::Refused(_))));
+        assert!(run.states.is_empty());
+        assert!(run.obs.dips.is_empty());
+    }
+}
+
+#[test]
+fn it_does_not_start_without_a_sharp_tip() {
+    let run = Setup {
+        sharp: false,
+        ..Setup::new(inert())
+    }
+    .run();
+    let Err(SpmError::NotReady(missing)) = run.result else {
+        panic!("{:?}", run.result);
+    };
+    assert_eq!(missing.missing, [Requirement::TipSharp]);
+}
+
+#[test]
+fn the_log_has_every_dip_with_the_shift_around_it() {
+    let run = Setup::new(DipRules {
+        pickup: DipOdds::always(1.0),
+        ..inert()
+    })
+    .run();
+    let dips = run.log.custom::<DipEvent>();
+    assert_eq!(dips.len(), 1);
+    assert!((dips[0].depth_m - 400e-12).abs() < 1e-15);
+    // Cu and O tips of the plain scenario.
+    assert!(dips[0].before_hz > -0.7 && dips[0].after_hz < -1.9);
+}
+
+/// With the finder there is, on rows that run at an angle: a mix-up of the
+/// axes would miss the band. Only the first spot, since this finder reports
+/// the two edges of some bands as bands of their own.
+#[test]
+fn a_found_band_is_where_the_tip_dips() {
+    let mut scenario = SurfaceScenario::default().dips(inert());
+    scenario.surface.rows_angle_deg = 60.0;
+    let mut setup = Setup {
+        scenario,
+        finder: Box::new(CuoxRowDetector::default()),
+        ..Setup::new(inert())
+    };
+    setup.config.scan_pixels = 256;
+    let run = setup.run();
+    let first = &run.obs.dips[0];
+    assert!(first.in_band, "{first:?}");
+    let Position { x, y } = first.position;
+    assert!(x.abs() > 1e-9 && y.abs() > 1e-9, "{first:?}");
+}
+
+/// For a job that has hours of tip prep to do first.
+#[test]
+fn every_limit_it_would_run_into_is_known_beforehand() {
+    let app = AppConfig::default();
+    let signals = PickupSignals {
+        z: Z,
+        freq_shift: FREQ_SHIFT,
+        current: CURRENT,
+    };
+    let finder = middle(64);
+    let pickup = Pickup::new(&app, config(), signals, &*finder).unwrap();
+    let mut controller = guarded(MockController::builder().build(), &app.safety, None);
+    let enough = Limits {
+        max_dip_m: Some(800e-12),
+        ..Limits::default()
+    };
+    let mut allowed = |limits: Limits| {
+        controller.set_limits(limits, TowardSurface::Decreasing);
+        pickup.check_limits(&controller).is_ok()
+    };
+    assert!(allowed(enough.clone()));
+    let too_tight: [fn(&mut Limits); 5] = [
+        |l| l.max_dip_m = Some(700e-12),
+        |l| l.max_bias_v = Some(0.1),
+        |l| l.max_pulse_v = Some(0.1),
+        |l| l.z_setpoint = Some([1e-12, 50e-12]),
+        |l| l.max_coarse_steps = Some(2),
+    ];
+    for tighten in too_tight {
+        let mut limits = enough.clone();
+        tighten(&mut limits);
+        assert!(!allowed(limits.clone()), "{limits:?}");
+    }
+}
