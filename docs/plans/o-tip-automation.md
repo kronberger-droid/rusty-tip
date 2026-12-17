@@ -67,14 +67,14 @@ Later a loop goes around it: a tip that passed gets its close-up, is made blunt 
 
 ## Order
 
-The shared types come first: `machine_state`, `line_classifier`, and `z_position`, `set_z_position` and `pll_limit_hz` on the controller.
+The shared types come first: `machine_state`, and `z_position`, `set_z_position` and `pll_limit_hz` on the controller.
 Then four parts that can go on side by side:
 
 | Part | What | Touches |
 |---|---|---|
 | A | PLL guard in tip prep, and the rules enforced on every routine | `tip_prep/`, `routine/`, `control/limits.rs` |
 | B | Mock with Cu and O images that change after a dip, and replay of frames from a local folder | `mock_controller` |
-| C (on hold) | Simple score per line, and the process boundary | `line_classifier` |
+| C (on hold) | Simple score per line, and the process boundary | new, on top of `line_reader` |
 | D (on hold) | Search for Cu frames, then simple score against transformer | spm-transformer-rs, no code here |
 
 Then the pickup routine with its close-up, which needs A and B, and last the job that joins it to tip preparation.

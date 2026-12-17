@@ -37,8 +37,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Shared types for the tip-safety rules and the O-tip routine.**
   - `machine_state` holds `MachineState` (the Z loop and what it regulates on, bias, scan, PLL, Z, contact, tip), `Command` and `Rule` for refusing an operation before it is sent, and `Requirement` for what a routine needs to start.
     An unknown fact counts as unsafe.
-  - `line_classifier` holds `LineClassifier`, which scores the tip after every scan line and remembers the lines before a dip, and a `ScriptedClassifier` for tests.
-    The classifier names its labels and the channels it needs, so it is not tied to the O tip.
   - `SpmController` gains `z_position`, `set_z_position` (refused while the Z-controller is on) and `pll_limit_hz`, with defaults that report them as unsupported.
 - **Contact no longer ends a tip prep run, and is noticed earlier.**
   A frequency shift within 2 % of the PLL's limit counts as contact, as a frozen one did; a rail that jitters passed the gates before and could pick the hardest pulse.
@@ -89,8 +87,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `SurfaceScenario::recorded` shows a tip in some condition by `Recording`s, at their real size, and `Recording::folder` reads a folder of `.sxm` files.
   Tip changes, dips and contact work on them as on the drawn surface.
 - **`sxm`** reads Nanonis scan files.
-- **`line_reader`** hands out the lines of a running scan, as a `LineClassifier` takes them.
-  Not tried on an instrument yet.
 
 ### Changed
 

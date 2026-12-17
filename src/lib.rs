@@ -10,7 +10,7 @@ pub mod controllers;
 pub mod drift;
 pub mod guarded;
 pub mod limits;
-pub mod line_classifier;
+#[doc(hidden)]
 pub mod line_reader;
 pub mod loop_model;
 pub mod machine_state;

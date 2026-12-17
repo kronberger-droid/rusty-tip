@@ -1,19 +1,16 @@
-//! Reads a running scan line by line, in the form a
-//! [`LineClassifier`](crate::line_classifier::LineClassifier) takes.
+//! Reads a running scan line by line. Not public yet: nothing but the tests
+//! and the replay uses it until the close-up does.
 //!
 //! ```no_run
 //! # use std::time::Duration;
 //! # use rusty_tip::{ScanAction, ScanDirection, Signal, spm_error::SpmError};
-//! # use rusty_tip::{line_classifier::LineClassifier, line_reader::LineReader};
-//! # use rusty_tip::spm_controller::SpmController;
-//! # fn f(controller: &mut dyn SpmController, classifier: &mut dyn LineClassifier,
-//! #      z: Signal) -> Result<(), SpmError> {
+//! # use rusty_tip::{line_reader::LineReader, spm_controller::SpmController};
+//! # fn f(controller: &mut dyn SpmController, z: Signal) -> Result<(), SpmError> {
 //! let mut reader = LineReader::new(controller, &[z])?;
-//! classifier.begin_scan(reader.context())?;
 //! controller.scan_action(ScanAction::Start, ScanDirection::Down)?;
 //! while let Some(lines) = reader.next_lines(controller, Duration::from_secs(5))? {
 //!     for line in &lines {
-//!         classifier.classify(line)?;
+//!         println!("line {} of {}", line.index, reader.context().lines);
 //!     }
 //! }
 //! # Ok(())
@@ -29,13 +26,38 @@
 use std::borrow::Borrow;
 use std::time::Duration;
 
-use crate::line_classifier::{ScanContext, ScanLine};
 use crate::signal_registry::{Signal, SignalIndex};
 use crate::spm_controller::SpmController;
 use crate::spm_error::SpmError;
 
 /// The pixels of one channel and direction, row by row.
 type Pixels = Vec<Vec<f32>>;
+
+/// How the lines of a scan are taken.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScanContext {
+    /// The recorded signals by name, `"Z (m)"`, in the order of
+    /// [`ScanLine::channels`]. Values are in the unit of the signal.
+    pub channels: Vec<String>,
+    /// Width of a pixel along the line, in metres.
+    pub pixel_m: f64,
+    /// Distance between two lines, in metres.
+    pub line_spacing_m: f64,
+    /// Lines in a full frame.
+    pub lines: usize,
+    pub bias_v: f64,
+}
+
+/// One finished line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScanLine {
+    /// Place in the frame, in the order scanned, from 0.
+    pub index: usize,
+    pub forward: bool,
+    /// One row of finite values per channel, all of the same length, left to
+    /// right on the surface in both directions.
+    pub channels: Vec<Vec<f32>>,
+}
 
 /// Hands out every line of one scan once. See the [module docs](self).
 #[derive(Debug, Clone)]
@@ -94,8 +116,7 @@ impl LineReader {
         })
     }
 
-    /// How the lines are taken, for
-    /// [`begin_scan`](crate::line_classifier::LineClassifier::begin_scan).
+    /// How the lines are taken.
     pub fn context(&self) -> &ScanContext {
         &self.context
     }
