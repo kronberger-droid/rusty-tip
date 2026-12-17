@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **When to stop a fingerprint:** `analyzer::fingerprint::StopCheck` judges the lines of a close-up as they are scanned.
+  It stops when the oxygen repels the tip, seen by the profiles across the rows on the oxygen and on the copper lines turning against each other, or when the frequency shift on the bare Cu jumps at a constant height, since then the tip has changed.
+  Nothing takes a fingerprint yet; `cargo run --example fingerprint-replay -- scan.sxm` shows where a saved one would have stopped.
 - The pickup logs where a close-up of the tip belongs (`pickup/close_up`): a frame laid onto a band of the check scan, with its lines across the rows, as wide as the band and `close_up_margin_m` to either side, and clear of the dips.
   The close-up itself is not taken yet.
 - **Breaking (library):** `analyzer::rows::Band` has a `width`, which every `RowFinder` has to give.

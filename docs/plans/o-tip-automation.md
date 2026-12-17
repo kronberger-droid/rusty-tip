@@ -26,7 +26,11 @@ One in five tips rejected for another reason than contact still gets its close-u
 **Close-up.**
 The frame is laid onto a band of the scan after the dip, clear of the marks of the dips: lines across the rows, a fixed height along them, and as wide as the band and 2 nm of bare Cu to either side.
 That much is built, and the pickup logs the frame.
-The loop is off, and the tip moves nearer every few lines until the rows turn brighter than the gaps between them by a threshold from the config.
+The loop is off, and the tip moves nearer every few lines until the oxygen repels it: the profiles across the rows on the oxygen and on the copper lines then turn against each other, and their correlation stays below zero for a full period of 0.361 nm.
+A jump of the frequency shift on the bare Cu at a constant height ends it too, since then the tip has changed.
+Both are built, in `src/analyzer/fingerprint.rs`.
+The second needs 12 lines at one height to tell a jump from a step, so the steps have to be farther apart than that.
+A step sent at the end of a line arrives in the first pixels of the next one, as tried on the Nanonis demo.
 A largest approach and a limit on the frequency shift of the bare Cu end it as well, since a Cu tip may never get there.
 Every line is stored with its height.
 A multi-pass version with a fixed offset may follow.
@@ -85,7 +89,7 @@ Safe Tip during the run and a lower landing setpoint are config options, off unt
 ## To check on the instrument
 
 - Which way Z counts.
-  Assumed: + is away from the surface and - toward it, as the mock has it, with a config option for a machine that differs.
+  Assumed: + is away from the surface and - toward it, as the mock and the Nanonis demo have it, with a config option for a machine that differs.
   The lab notes of October say the opposite, so watch Z in the first approach: the step home (50 nm) has to retract.
   The dip depth, the step home and backing off from contact go by that option.
 - Why Safe Tip trips when landing at 100 pA.
