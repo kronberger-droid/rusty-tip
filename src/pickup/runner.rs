@@ -142,6 +142,12 @@ impl<'a> Pickup<'a> {
                 Step::Go(to) => state = to,
                 Step::End(end) => {
                     log::info!("Pickup over: {}", end.reason());
+                    // The tip has passed, with or without a place for it.
+                    if end == PickupEnd::Passed
+                        && let Err(e) = self.place_close_up(rt)
+                    {
+                        log::error!("No place for a close-up: {e}");
+                    }
                     rt.emit(Event::typed(&EndEvent {
                         end,
                         needs_tip_prep: end.needs_tip_prep(),
@@ -217,7 +223,6 @@ impl<'a> Pickup<'a> {
                 if self.contact(rt, hz, false) {
                     return Ok(Seen::Contact);
                 }
-                self.place_close_up(rt)?;
                 Ok(Seen::Mean { hz })
             }
         }

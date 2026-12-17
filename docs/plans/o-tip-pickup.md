@@ -52,6 +52,7 @@ All but the last say that the tip needs tip preparation next.
   Without a change it goes deeper at the same spot, up to a limit, every time 1 nm further along the band: a dip that touched leaves a mark without rows.
   The stream during the dip is logged: a jump of Δf in it may show the pickup itself, but nothing is decided by it until there are real ones to look at.
 - **Check** scans with the tip the dip made and takes the mean Δf.
+  For a tip that passes, the place for its close-up is logged.
 - **What kind of tip it is stays open.**
   Cu and O tips overlap in what they show, so the routine does not tell them apart and collects both for the labels.
 

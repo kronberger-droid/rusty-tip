@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use nanonis_rs::Position;
@@ -217,6 +218,7 @@ fn a_damaged_tip_goes_back_to_tip_prep() {
         })
         .run();
         assert!(run.log.custom::<EndEvent>()[0].needs_tip_prep);
+        assert!(run.log.custom::<CloseUpEvent>().is_empty());
         assert!(run.obs.withdraw_count > 0);
         assert_eq!(run.tip, Some(TipCondition::Damaged));
         (run.end.unwrap(), run.states.len())
@@ -323,6 +325,34 @@ fn a_found_band_is_where_the_tip_dips() {
         let off_axes = |p: &Position| p.x.abs() > 1e-9 && p.y.abs() > 1e-9;
         assert!(run.obs.dips.iter().any(|dip| off_axes(&dip.position)));
     }
+}
+
+/// Finds the band in the overview, and fails on the scan after the dip.
+struct FailsLater(Cell<bool>);
+
+impl RowFinder for FailsLater {
+    fn find(&self, rows: &[Vec<f32>], m_per_px: f64) -> Result<Vec<Band>, SpmError> {
+        if self.0.replace(true) {
+            return Err(SpmError::Workflow("no rows today".into()));
+        }
+        middle(64).find(rows, m_per_px)
+    }
+}
+
+/// Its place is only logged so far, so it may not cost the tip.
+#[test]
+fn a_tip_that_passed_stays_passed_without_a_place_for_the_close_up() {
+    let run = Setup {
+        finder: Box::new(FailsLater(Cell::new(false))),
+        ..Setup::new(DipRules {
+            pickup: DipOdds::always(1.0),
+            ..inert()
+        })
+    }
+    .run();
+    assert_eq!(run.result.unwrap(), Outcome::Completed);
+    assert_eq!(run.end, Some(PickupEnd::Passed));
+    assert!(run.log.custom::<CloseUpEvent>().is_empty());
 }
 
 /// For a job that has hours of tip prep to do first.
