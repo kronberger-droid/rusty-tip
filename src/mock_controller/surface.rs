@@ -13,11 +13,13 @@
 
 use std::collections::HashMap;
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 use nanonis_rs::Position;
 use nanonis_rs::scan::{ScanFrame, ScanLineEnd, ScanLineMovement};
 
 use super::dip::{DipRules, MockDip};
+use super::replay::Recording;
 use super::{MockObservations, Rng};
 use crate::loop_model::FREQ_SHIFT_DECAY_M;
 use crate::machine_state::TipCondition;
@@ -161,6 +163,8 @@ pub struct SurfaceScenario {
     pub dips: DipRules,
     /// See [`conditioned_by_pulses`](Self::conditioned_by_pulses).
     pub sharp_hz: Option<(f64, f64)>,
+    /// See [`recorded`](Self::recorded).
+    pub recordings: Vec<(TipCondition, Arc<Recording>)>,
 }
 
 impl Default for SurfaceScenario {
@@ -172,6 +176,7 @@ impl Default for SurfaceScenario {
             tip_changes: Vec::new(),
             dips: DipRules::default(),
             sharp_hz: None,
+            recordings: Vec::new(),
         }
     }
 }
@@ -208,6 +213,21 @@ impl SurfaceScenario {
     /// pulse. Without this pulses leave the tip alone.
     pub fn conditioned_by_pulses(mut self, sharp_hz: (f64, f64)) -> Self {
         self.sharp_hz = Some(sharp_hz);
+        self
+    }
+
+    /// Show a tip in this condition by real scans instead of drawing them.
+    ///
+    /// Every new tip gets one of them by chance, not the one before it if
+    /// there is another, and keeps it until it changes or coarse steps bring
+    /// a new area. Its frequency shift is the mean of the recording. A
+    /// condition without recordings is drawn.
+    ///
+    /// Nothing says where the bands of a recording are, so every dip into one
+    /// counts as in a band, but for those into an earlier pit.
+    pub fn recorded(mut self, tip: TipCondition, recordings: Vec<Recording>) -> Self {
+        let recordings = recordings.into_iter().map(|r| (tip, Arc::new(r)));
+        self.recordings.extend(recordings);
         self
     }
 }
@@ -284,7 +304,8 @@ pub(super) struct Instrument {
 }
 
 /// The surface and the scan over it. The tip is in the [`MockObservations`]
-/// and nowhere else, so what is recorded is what draws.
+/// and nowhere else, so what is recorded there is what draws. Only the pixels
+/// of a [`Recording`] are kept here, and its name there.
 #[derive(Debug, Clone)]
 pub(super) struct SurfaceSim {
     scenario: SurfaceScenario,
@@ -308,6 +329,8 @@ pub(super) struct SurfaceSim {
     pits: Vec<(Position, f64)>,
     /// What coarse steps have moved the sample by.
     moved: (f64, f64),
+    /// What scans show of this tip, if it is not drawn.
+    recording: Option<Arc<Recording>>,
 }
 
 impl SurfaceSim {
@@ -331,6 +354,7 @@ impl SurfaceSim {
             stays_railed: false,
             pits: Vec::new(),
             moved: (0.0, 0.0),
+            recording: None,
         };
         sim.change_tip(tip, obs);
         sim
@@ -338,7 +362,31 @@ impl SurfaceSim {
 
     fn change_tip(&mut self, to: TipCondition, obs: &mut MockObservations) {
         obs.tip = Some(to);
-        obs.tip_look = Some(TipLook::draw(to, self.scenario.contrast, &mut self.dice));
+        let mut look = TipLook::draw(to, self.scenario.contrast, &mut self.dice);
+        self.change_recording(to, obs);
+        if let Some(recording) = &self.recording {
+            look.freq_shift_hz = recording.freq_shift_hz();
+        }
+        obs.tip_look = Some(look);
+    }
+
+    /// Show a tip in this condition by another recording, if there is one.
+    fn change_recording(&mut self, tip: TipCondition, obs: &mut MockObservations) {
+        let mut fitting: Vec<_> = self
+            .scenario
+            .recordings
+            .iter()
+            .filter(|(of, _)| *of == tip)
+            .map(|(_, recording)| recording)
+            .collect();
+        if let (Some(now), true) = (&self.recording, fitting.len() > 1) {
+            fitting.retain(|r| !Arc::ptr_eq(r, now));
+        }
+        self.recording = (!fitting.is_empty()).then(|| {
+            let pick = (self.dice.uniform() * fitting.len() as f64) as usize;
+            fitting[pick].clone()
+        });
+        obs.recording = self.recording.as_ref().map(|r| r.name().to_owned());
     }
 
     /// A pulse hands the tip back to the tip model, if it is to have it.
@@ -391,7 +439,7 @@ impl SurfaceSim {
         };
         let touched = self.touches(depth_m);
         let (x, y) = self.on_sample(position.x, position.y);
-        let in_band = self.scenario.surface.locate(x, y).2 <= 0.0
+        let in_band = (self.recording.is_some() || self.scenario.surface.locate(x, y).2 <= 0.0)
             && self
                 .pits
                 .iter()
@@ -422,11 +470,15 @@ impl SurfaceSim {
 
     /// Coarse steps sideways bring another part of the sample under the tip,
     /// with the bands elsewhere and no pits.
-    pub fn new_area(&mut self) {
+    pub fn new_area(&mut self, obs: &mut MockObservations) {
         let period = self.scenario.surface.band_period_m;
         self.moved.0 += period * self.dice.uniform();
         self.moved.1 += period * self.dice.uniform();
         self.pits.clear();
+        // The same tip, so its shift stays.
+        if let Some(tip) = obs.tip {
+            self.change_recording(tip, obs);
+        }
     }
 
     /// A place under the scanner, on the sample.
@@ -444,21 +496,17 @@ impl SurfaceSim {
         (own * (at.depth_m / FREQ_SHIFT_DECAY_M).exp()).clamp(-at.pll_limit_hz, at.pll_limit_hz)
     }
 
-    /// What `look` sees at a place under the scanner, pits included.
-    fn height(&self, look: &TipLook, x: f64, y: f64) -> f64 {
-        let (x, y) = self.on_sample(x, y);
-        let surface = &self.scenario.surface;
-        self.pits
-            .iter()
-            .fold(surface.height(look, x, y), |height, (pit, pit_m)| {
-                // In radii, squared. Beyond six nothing of a pit is left.
-                let r2 = ((pit.x - x).powi(2) + (pit.y - y).powi(2)) / PIT_RADIUS_M.powi(2);
-                if r2 > 36.0 {
-                    return height;
-                }
-                let gone = (-r2).exp();
-                height * (1.0 - gone) - gone * (surface.trough_depth_m + pit_m)
-            })
+    /// A height at a place on the sample, after the dips there.
+    fn with_pits(&self, height: f64, x: f64, y: f64) -> f64 {
+        self.pits.iter().fold(height, |height, (pit, pit_m)| {
+            // In radii, squared. Beyond six nothing of a pit is left.
+            let r2 = ((pit.x - x).powi(2) + (pit.y - y).powi(2)) / PIT_RADIUS_M.powi(2);
+            if r2 > 36.0 {
+                return height;
+            }
+            let gone = (-r2).exp();
+            height * (1.0 - gone) - gone * (self.scenario.surface.trough_depth_m + pit_m)
+        })
     }
 
     /// Begin a scan with the buffer in the observations.
@@ -539,6 +587,11 @@ impl SurfaceSim {
             trough_depth_m,
             ..
         } = self.scenario.surface;
+        let recording = self.recording.clone();
+        let (noise_m, shift_noise_hz) = match recording {
+            Some(_) => (0.0, 0.0),
+            None => (noise_m, 0.02),
+        };
         let railed = freq_shift_hz.abs() >= at.pll_limit_hz;
         let jump = self.rng.normal() * look.line_jumps_m;
         let offset = if forward {
@@ -550,17 +603,29 @@ impl SurfaceSim {
             let right = ((column as f64 + 0.5) / width as f64 - 0.5) * f64::from(frame.width_m);
             let x = frame.center.x + right * cos - down * sin;
             let y = frame.center.y + right * sin + down * cos;
-            let height = self.height(look, x, y);
-            let z = height + tilt.0 * x + tilt.1 * y + offset;
+            let (on_x, on_y) = self.on_sample(x, y);
+            // Height without the pixel's noise, and how far the frequency
+            // shift is off the mean. A recording has its own tilt, noise and
+            // jumps; drawn, the shift has a weak imprint of the rows.
+            let (z, shift) = match &recording {
+                Some(recording) => {
+                    let (height, shift) = recording.at(x, y, forward);
+                    (height + self.with_pits(0.0, on_x, on_y), shift)
+                }
+                None => {
+                    let flat = self.scenario.surface.height(look, on_x, on_y);
+                    let height = self.with_pits(flat, on_x, on_y);
+                    let z = height + tilt.0 * x + tilt.1 * y + offset;
+                    (z, -0.05 * freq_shift_hz * height / trough_depth_m)
+                }
+            };
             for channel in &scan.buffer.channels {
                 let value = if *channel == signals.z {
                     signals.z_sign * (z + self.rng.normal() * noise_m)
                 } else if *channel == signals.freq_shift && railed {
                     freq_shift_hz
                 } else if *channel == signals.freq_shift {
-                    // A weak imprint of the rows, around the tip's own shift.
-                    let imprint = 1.0 - 0.05 * height / trough_depth_m;
-                    freq_shift_hz * imprint + self.rng.normal() * 0.02
+                    freq_shift_hz + shift + self.rng.normal() * shift_noise_hz
                 } else if *channel == signals.current {
                     at.current_a * (1.0 + 0.02 * self.rng.normal())
                 } else {

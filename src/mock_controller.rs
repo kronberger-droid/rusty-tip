@@ -13,6 +13,8 @@
 //! * **Surface** — what a scan shows: Cu(110) with CuOx bands, drawn line by
 //!   line by a tip that is clean, carries an O atom or is damaged. See
 //!   [`surface`] and [`MockControllerBuilder::surface`].
+//! * **Recorded scans** — real `.sxm` frames in place of that surface. See
+//!   [`replay`].
 //! * **Dips** — what going into that surface does to the tip. See [`dip`].
 //! * **Fault injection** — make any controller method fail on its Nth call (or
 //!   every call) with a chosen [`FaultKind`], including a connection drop. This
@@ -79,12 +81,14 @@ use crate::controllers::{
 use crate::loop_model::{Sample, ZLoop};
 
 pub mod dip;
+pub mod replay;
 pub mod sim;
 pub mod surface;
 use crate::machine_state::{TipCondition, TowardSurface};
 use crate::signal_registry::SignalIndex;
 pub use dip::{DipOdds, DipRules, MockDip};
 use nanonis_rs::scan::{ScanLineEnd, ScanLineMovement};
+pub use replay::Recording;
 pub use sim::{DriftScenario, FreqShiftNoise, ZNoise};
 use sim::{FreqShiftState, ZState};
 pub use surface::{Contrast, CuOxSurface, SurfaceScenario, TipLook};
@@ -225,7 +229,11 @@ pub struct MockObservations {
     /// [`SurfaceScenario`].
     pub tip: Option<TipCondition>,
     /// How that tip images the surface.
+    /// Over a [`Recording`] only its frequency shift counts.
     pub tip_look: Option<TipLook>,
+    /// Name of the [`Recording`] that scans show of that tip, if it is not
+    /// drawn.
+    pub recording: Option<String>,
     /// What the tip was for every line of the latest scan, in the order
     /// scanned.
     pub scanned_tips: Vec<TipCondition>,
@@ -277,6 +285,7 @@ impl Default for MockObservations {
             z_sim_time_s: 0.0,
             tip: None,
             tip_look: None,
+            recording: None,
             scanned_tips: Vec::new(),
             dips: Vec::new(),
             scan_line_ends: VecDeque::new(),
@@ -1151,7 +1160,7 @@ impl SpmController for MockController {
         if !matches!(direction, MotorDirection::ZPlus | MotorDirection::ZMinus)
             && let Some(sim) = &mut self.surface
         {
-            sim.new_area();
+            sim.new_area(&mut self.obs.lock());
         }
         Ok(())
     }
@@ -1165,7 +1174,7 @@ impl SpmController for MockController {
         if (displacement.x, displacement.y) != (0, 0)
             && let Some(sim) = &mut self.surface
         {
-            sim.new_area();
+            sim.new_area(&mut obs);
         }
         Ok(())
     }
@@ -1174,7 +1183,7 @@ impl SpmController for MockController {
         self.enter("move_motor_closed_loop")?;
         self.obs.lock().motor_moves += 1;
         if let Some(sim) = &mut self.surface {
-            sim.new_area();
+            sim.new_area(&mut self.obs.lock());
         }
         Ok(())
     }
