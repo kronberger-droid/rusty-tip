@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- The pickup logs where a close-up of the tip belongs (`pickup/close_up`): a frame laid onto a band of the check scan, with its lines across the rows, as wide as the band and `close_up_margin_m` to either side, and clear of the dips.
+  The close-up itself is not taken yet.
+- **Breaking (library):** `analyzer::rows::Band` has a `width`, which every `RowFinder` has to give.
 - **`o-tip`, a new binary: one tip, unattended.**
   It runs tip prep until the tip is sharp and then the pickup, and goes back to tip prep whenever the pickup says the tip needs it.
   After a pickup in which no dip changed the tip, that tip prep pulses at least once (`TipPrep::pulse_first`).
