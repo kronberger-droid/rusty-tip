@@ -237,6 +237,9 @@ pub struct MockObservations {
     /// What the tip was for every line of the latest scan, in the order
     /// scanned.
     pub scanned_tips: Vec<TipCondition>,
+    /// How far past the height the loop held the tip was for each of those
+    /// lines, toward the surface. All 0 while the loop is on.
+    pub scanned_depths_m: Vec<f64>,
     /// Every dip of the Tip Shaper, and every other time the tip went into
     /// the surface, once it was out again.
     pub dips: Vec<MockDip>,
@@ -287,6 +290,7 @@ impl Default for MockObservations {
             tip_look: None,
             recording: None,
             scanned_tips: Vec::new(),
+            scanned_depths_m: Vec::new(),
             dips: Vec::new(),
             scan_line_ends: VecDeque::new(),
             scan_buffer: ScanBuffer {
@@ -508,6 +512,7 @@ impl MockController {
     fn instrument(&self) -> Instrument {
         let closed = self.loop_closed();
         Instrument {
+            open: !closed,
             depth_m: if closed {
                 0.0
             } else {

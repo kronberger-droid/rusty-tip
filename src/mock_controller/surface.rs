@@ -6,6 +6,21 @@
 //! read during a scan and the finished frame cannot disagree, and a tip may
 //! change in the middle of a scan as real ones do.
 //!
+//! **With the Z loop off** the tip keeps the height it was let go at, moved
+//! by every `set_z_position` since, and the image is in the frequency shift:
+//! the attraction of the whole sample, a band that attracts more, and the
+//! rows, which grow as the tip comes nearer. On a tip with an O atom the rows
+//! turn over on the lines across the oxygen atoms at a depth of its own; on a
+//! metal tip they never do. The tilt of the sample is a change of distance
+//! across the frame then. Pits of dips and recordings are left out of this,
+//! and so is contact: that goes by how far the tip was sent, so the high side
+//! of a tilted frame never touches, where on the instrument it would first.
+//!
+//! The sizes are made up after one recorded fingerprint, and the edge of the
+//! band stands out a few times more than it does there. So this shows whether
+//! a routine takes a fingerprint as it should, not whether its stop
+//! conditions hold on the instrument.
+//!
 //! **What this is not good for:** telling how well a classifier does. The
 //! ranges in [`Contrast::Overlapping`] come from few labelled frames, four of
 //! them from a Cu tip, and the shapes are cosines. It shows whether a routine
@@ -32,6 +47,15 @@ const ROW_SPACING_M: f64 = 0.51e-9;
 const ALONG_PERIOD_M: f64 = 0.36e-9;
 /// Over which the height falls from the bare Cu to the first trough.
 const EDGE_M: f64 = 0.25e-9;
+/// With the loop off: how far the rows stand out on the copper lines at a
+/// tip's [`rows_depth_m`](TipLook::rows_depth_m), and the distance over which
+/// that grows by e.
+pub const ROWS_HZ: f64 = 0.1;
+const ROWS_DECAY_M: f64 = 60e-12;
+/// Distance over which the repulsion of the oxygen grows by e.
+const TURN_M: f64 = 30e-12;
+/// How much stronger a band attracts the tip than the bare Cu does.
+const BAND_ATTRACTS: f64 = 0.2;
 /// How far the retrace sits above the trace.
 pub(super) const RETRACE_OFFSET_M: f64 = 1e-12;
 
@@ -98,6 +122,31 @@ impl CuOxSurface {
         let dip = look.along_over_across * (1.0 - (TAU * along / ALONG_PERIOD_M).cos()) / 2.0;
         self.trough_depth_m * (look.row_height * row * (1.0 - dip) - 1.0)
     }
+
+    /// The frequency shift at a place on the sample with the loop off, for a
+    /// tip `near_m` past the height the loop would hold over the bare Cu
+    /// there. Never above zero: the attraction of all the rest is stronger
+    /// than what the atoms under the tip do.
+    fn shift_at_height(&self, look: &TipLook, near_m: f64, x: f64, y: f64) -> f64 {
+        let (into, along, outside) = self.locate(x, y);
+        let mean = look.freq_shift_hz * (near_m / FREQ_SHIFT_DECAY_M).exp();
+        // 1 in the band and 0 beside it, the edge as wide as a tip shows it.
+        let band = (1.0 - (outside / EDGE_M).tanh()) / 2.0;
+        let rows = ROWS_HZ * ((near_m - look.rows_depth_m) / ROWS_DECAY_M).exp();
+        let rows = rows.min(0.3 * mean.abs());
+        // The rows on the oxygen lines over those on the copper lines: half
+        // as strong far away, none where the repulsion sets in, and turned
+        // over nearer than that.
+        let repelled = look
+            .turn_depth_m
+            .map_or(0.0, |turn| ((near_m - turn) / TURN_M).exp());
+        let on_oxygen = (0.5 * (1.0 - repelled)).max(-1.0);
+        // 1 on an oxygen atom and -1 on the copper between two.
+        let atom = (TAU * along / ALONG_PERIOD_M).cos();
+        let across = (TAU * into / ROW_SPACING_M).cos();
+        let profile = (1.0 + atom) / 2.0 * on_oxygen + (1.0 - atom) / 2.0;
+        mean * (1.0 + BAND_ATTRACTS * band) + band * rows * (0.5 * atom - profile * across)
+    }
 }
 
 /// How one tip images the surface.
@@ -112,6 +161,14 @@ pub struct TipLook {
     pub freq_shift_hz: f64,
     /// How far whole lines jump in height, std dev.
     pub line_jumps_m: f64,
+    /// With the loop off: how far past the height the loop held over bare Cu
+    /// the rows show by [`ROWS_HZ`] on the copper lines. Infinite for a tip
+    /// that never shows them.
+    pub rows_depth_m: f64,
+    /// With the loop off: the depth at which the oxygen atoms begin to repel
+    /// the tip, so that the rows turn over on the oxygen lines. `None` for a
+    /// tip they attract all the way into contact.
+    pub turn_depth_m: Option<f64>,
 }
 
 /// How far a Cu and an O tip can be told apart by their [`TipLook`].
@@ -127,8 +184,10 @@ pub enum Contrast {
 }
 
 impl TipLook {
-    /// A tip in this condition, different each time.
-    fn draw(condition: TipCondition, contrast: Contrast, rng: &mut Rng) -> Self {
+    /// A tip in this condition, different each time. What it shows with the
+    /// loop off comes from `open`, a source of its own, so that it does not
+    /// decide what the next dip does.
+    fn draw(condition: TipCondition, contrast: Contrast, rng: &mut Rng, open: &mut Rng) -> Self {
         use Contrast::{Clear, Overlapping};
         use TipCondition::{Damaged, Oxygen, Sharp};
         // Row height, along over across, size of the frequency shift, jumps.
@@ -140,11 +199,30 @@ impl TipLook {
             (Damaged, _) => [(0.0, 0.1), (0.0, 0.3), (8.0, 20.0), (1e-11, 4e-11)],
         };
         let mut pick = |(low, high): (f64, f64)| low + (high - low) * rng.uniform();
-        Self {
+        let look = Self {
             row_height: pick(height),
             along_over_across: pick(along),
             freq_shift_hz: -pick(shift),
             line_jumps_m: pick(jumps),
+            rows_depth_m: f64::INFINITY,
+            turn_depth_m: None,
+        };
+        // Where the rows show, and how far from there the oxygen turns. An
+        // oxygen tip may turn only beyond what a fingerprint dares, and a
+        // metal tip is attracted by the oxygen all the way.
+        let (rows, turn) = match (condition, contrast) {
+            (Damaged, _) => return look,
+            (Sharp, Overlapping) => ((200e-12, 400e-12), None),
+            (Sharp, Clear) => ((220e-12, 260e-12), None),
+            (Oxygen, Overlapping) => ((180e-12, 340e-12), Some((-20e-12, 20e-12))),
+            (Oxygen, Clear) => ((200e-12, 240e-12), Some((0.0, 0.0))),
+        };
+        let mut pick = |(low, high): (f64, f64)| low + (high - low) * open.uniform();
+        let rows_depth_m = pick(rows);
+        Self {
+            rows_depth_m,
+            turn_depth_m: turn.map(|turn| rows_depth_m + pick(turn)),
+            ..look
         }
     }
 }
@@ -296,6 +374,8 @@ pub(super) struct SurfaceSignals {
 /// Where the tip is and what the machine makes of it.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Instrument {
+    /// Whether the Z loop is off, so that the tip keeps its height.
+    pub open: bool,
     /// How far past the height the loop held, negative away from the surface.
     pub depth_m: f64,
     pub position: Position,
@@ -331,6 +411,10 @@ pub(super) struct SurfaceSim {
     moved: (f64, f64),
     /// What scans show of this tip, if it is not drawn.
     recording: Option<Arc<Recording>>,
+    /// For what a tip shows with the loop off.
+    open_looks: Rng,
+    /// Where the tip was when the loop let go of it, while it is off.
+    let_go_at: Option<Position>,
 }
 
 impl SurfaceSim {
@@ -355,6 +439,8 @@ impl SurfaceSim {
             pits: Vec::new(),
             moved: (0.0, 0.0),
             recording: None,
+            open_looks: Rng::new(seed ^ 0x0FF0_0FF0),
+            let_go_at: None,
         };
         sim.change_tip(tip, obs);
         sim
@@ -362,7 +448,8 @@ impl SurfaceSim {
 
     fn change_tip(&mut self, to: TipCondition, obs: &mut MockObservations) {
         obs.tip = Some(to);
-        let mut look = TipLook::draw(to, self.scenario.contrast, &mut self.dice);
+        let contrast = self.scenario.contrast;
+        let mut look = TipLook::draw(to, contrast, &mut self.dice, &mut self.open_looks);
         self.change_recording(to, obs);
         if let Some(recording) = &self.recording {
             look.freq_shift_hz = recording.freq_shift_hz();
@@ -417,6 +504,11 @@ impl SurfaceSim {
     /// Follow the tip to where it is now: into the surface, or back out of
     /// it, which is when a touch is decided.
     pub fn follow(&mut self, at: Instrument, obs: &mut MockObservations) {
+        if !at.open {
+            self.let_go_at = None;
+        } else if self.let_go_at.is_none() {
+            self.let_go_at = Some(at.position);
+        }
         if self.touches(at.depth_m) {
             self.deepest_m = Some(self.deepest_m.unwrap_or(0.0).max(at.depth_m));
         } else if let Some(deepest) = self.deepest_m.take() {
@@ -517,6 +609,7 @@ impl SurfaceSim {
 
     fn begin(&mut self, number: usize, frame: ScanFrame, up: bool, obs: &mut MockObservations) {
         obs.scanned_tips.clear();
+        obs.scanned_depths_m.clear();
         self.scan = Some(Scan::new(number, frame, obs.scan_buffer.clone(), up));
     }
 
@@ -542,6 +635,7 @@ impl SurfaceSim {
                 }
             }
             obs.scanned_tips.extend(obs.tip);
+            obs.scanned_depths_m.push(at.depth_m);
         }
         if let Some(look) = obs.tip_look {
             let shift = self.freq_shift_hz(at, obs);
@@ -572,7 +666,7 @@ impl SurfaceSim {
         at: Instrument,
     ) {
         // Rows are in the order of the image, top first, so a scan going up
-        // fills them from the last. Untested on an instrument.
+        // fills them from the last, as the Nanonis demo does.
         let (width, lines) = frame_size(&scan.buffer);
         let row = if scan.up { lines - 1 - line } else { line };
         let frame = &scan.frame;
@@ -593,6 +687,16 @@ impl SurfaceSim {
             None => (noise_m, 0.02),
         };
         let railed = freq_shift_hz.abs() >= at.pll_limit_hz;
+        // With the loop off the tip keeps the height it was let go at, moved
+        // by what it was told since. A recording shows what it shows.
+        let let_go_m = self
+            .let_go_at
+            .filter(|_| at.open && recording.is_none())
+            .map(|p| {
+                let (on_x, on_y) = self.on_sample(p.x, p.y);
+                let flat = self.scenario.surface.height(look, on_x, on_y);
+                self.with_pits(flat, on_x, on_y) + tilt.0 * p.x + tilt.1 * p.y
+            });
         let jump = self.rng.normal() * look.line_jumps_m;
         let offset = if forward {
             jump
@@ -604,19 +708,32 @@ impl SurfaceSim {
             let x = frame.center.x + right * cos - down * sin;
             let y = frame.center.y + right * sin + down * cos;
             let (on_x, on_y) = self.on_sample(x, y);
-            // Height without the pixel's noise, and how far the frequency
-            // shift is off the mean. A recording has its own tilt, noise and
-            // jumps; drawn, the shift has a weak imprint of the rows.
-            let (z, shift) = match &recording {
-                Some(recording) => {
+            // Height and frequency shift without the pixel's noise. A
+            // recording has its own tilt, noise and jumps; drawn, the shift
+            // has a weak imprint of the rows while the loop is on, and all
+            // of the image while it is off.
+            let (z, shift) = match (&recording, let_go_m) {
+                (Some(recording), _) => {
                     let (height, shift) = recording.at(x, y, forward);
-                    (height + self.with_pits(0.0, on_x, on_y), shift)
+                    let z = height + self.with_pits(0.0, on_x, on_y);
+                    (z, freq_shift_hz + shift)
                 }
-                None => {
+                (None, None) => {
                     let flat = self.scenario.surface.height(look, on_x, on_y);
                     let height = self.with_pits(flat, on_x, on_y);
                     let z = height + tilt.0 * x + tilt.1 * y + offset;
-                    (z, -0.05 * freq_shift_hz * height / trough_depth_m)
+                    let shift = -0.05 * freq_shift_hz * height / trough_depth_m;
+                    (z, freq_shift_hz + shift)
+                }
+                (None, Some(let_go_m)) => {
+                    // Z reads what the tip was told. Where it really is
+                    // wobbles as the lines of a closed loop jump, which only
+                    // the frequency shift shows.
+                    let z = let_go_m - at.depth_m;
+                    let near_m = tilt.0 * x + tilt.1 * y - z - jump;
+                    let surface = &self.scenario.surface;
+                    let shift = surface.shift_at_height(look, near_m, on_x, on_y);
+                    (z, shift.clamp(-at.pll_limit_hz, at.pll_limit_hz))
                 }
             };
             for channel in &scan.buffer.channels {
@@ -625,7 +742,7 @@ impl SurfaceSim {
                 } else if *channel == signals.freq_shift && railed {
                     freq_shift_hz
                 } else if *channel == signals.freq_shift {
-                    freq_shift_hz + shift + self.rng.normal() * shift_noise_hz
+                    shift + self.rng.normal() * shift_noise_hz
                 } else if *channel == signals.current {
                     at.current_a * (1.0 + 0.02 * self.rng.normal())
                 } else {
