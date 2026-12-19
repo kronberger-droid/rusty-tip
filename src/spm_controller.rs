@@ -339,6 +339,8 @@ pub trait SpmController: Send {
     fn scan_props_get(&mut self) -> Result<ScanProps>;
     fn scan_props_set(&mut self, props: ScanPropsBuilder) -> Result<()>;
     fn scan_speed_get(&mut self) -> Result<ScanConfig>;
+    /// Takes a config as `scan_speed_get` returns it: `keep_parameter_constant`
+    /// is 0 for the linear speed and 1 for the time per line.
     fn scan_speed_set(&mut self, config: ScanConfig) -> Result<()>;
 
     /// Where the scan frame sits: its centre, width, height and rotation.
