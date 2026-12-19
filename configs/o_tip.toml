@@ -61,14 +61,45 @@ step_along_m = 1e-9
 # there are real ones: as much as a stable tip may change in tip preparation.
 min_change_hz = 0.4
 
-# Where the close-up of the tip belongs, which is logged but not taken yet: this
+# Where the close-up of the tip belongs, which its fingerprint is taken in: this
 # long along the rows, and as wide as the band and this much to either side.
-close_up_height_m = 6e-9
+# The fingerprint below needs 8.3 nm. One end of every band long enough is
+# kept free of dips for it, which leaves a 20 nm band two spots to dip at.
+close_up_height_m = 8.4e-9
 close_up_margin_m = 2e-9
+
+# A tip that changed in its fingerprint is scanned again and gets another, up
+# to this many
+max_fingerprints = 3
 
 # Mean frequency shift of the scan after the dip, for a tip that passes (in Hz).
 # Up to 0 like sharp_tip_bounds below.
 freq_shift_bounds = [-5.0, 0.0]
+
+# The fingerprint of a tip that passed: the close-up with the Z loop off, a
+# step nearer after every period along the rows, until the oxygen repels the
+# tip. Only that tip ends the job. One the oxygen never repelled is a metal
+# tip and dips again in a new area, without tip preparation. Without this
+# table no fingerprint is taken, and the job ends with any tip that passed.
+[pickup.fingerprint]
+# Bias while the loop is off. The tip comes up to max_approach_m nearer than
+# the loop held it, so close to zero. Best would be the bias the least current
+# flows at on this surface.
+scan_bias_v = 0.0
+pixel_m = 0.02e-9
+# Speed along the lines (in m/s), the one set in Nanonis if not given. The
+# frame has 415 lines.
+# scan_speed_m_s = 10e-9
+step_m = 20e-12
+# The nearest the tip goes. max_dip_m of the limits file has to allow it.
+max_approach_m = 320e-12
+# A tip the oxygen never repelled counts as a metal tip only if its oxygen and
+# copper lines were still this much alike at the end (their correlation).
+# Below it the tip is left as it is and the job ends unverified.
+metal_correlation = 0.9
+# Frequency shift on the bare Cu below which it gives up (in Hz), no limit if
+# not given
+# min_bare_shift_hz = -30.0
 
 # From here on as in tip_prep_with_stability.toml, which explains every field.
 [tip_prep]

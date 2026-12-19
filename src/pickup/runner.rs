@@ -8,12 +8,13 @@ use nanonis_rs::scan::ScanFrame;
 use super::PickupConfig;
 use super::events::{CloseUpEvent, DipEvent, EndEvent, ScanEvent, StateEvent};
 use super::machine::{PickupEnd, Seen, State, Step, next};
-use super::sites::{CloseUp, MARK_M, Site, close_up_frame, sites};
+use super::sites::{CloseUp, MARK_M, Site, close_up_frame, on_sample, sites};
 use crate::action::scan::ScanDirectionParam;
 use crate::action::signals::StableRead;
 use crate::analyzer::rows::{Band, RowFinder};
 use crate::config::AppConfig;
 use crate::event::Event;
+use crate::fingerprint::{self, FingerprintEnd, Taken};
 use crate::guarded::{GuardedController, ShiftJudge, unless_in_contact};
 use crate::machine_state::{Command, Requirement, TipCondition, TowardSurface};
 use crate::routine::{
@@ -64,8 +65,16 @@ pub struct Pickup<'a> {
     sites: Vec<Site>,
     /// Every dip in this area.
     dips: Vec<Position>,
+    /// Where a tip changed in a fingerprint, to take the next one elsewhere
+    /// if there is room.
+    changes: Vec<Position>,
     judge: ShiftJudge,
     end: Option<PickupEnd>,
+    /// Fingerprints taken in this run, and how the latest ended.
+    fingerprints: usize,
+    fingerprint: Option<Taken>,
+    /// Whether the next run moves on before its first scan.
+    new_area_first: bool,
 }
 
 impl<'a> Pickup<'a> {
@@ -85,8 +94,12 @@ impl<'a> Pickup<'a> {
             approach_timeout: Duration::from_millis(app.tip_prep.timing.approach_timeout_ms),
             sites: Vec::new(),
             dips: Vec::new(),
+            changes: Vec::new(),
             judge: ShiftJudge::default(),
             end: None,
+            fingerprints: 0,
+            fingerprint: None,
+            new_area_first: false,
             config,
             signals,
             finder,
@@ -97,6 +110,17 @@ impl<'a> Pickup<'a> {
     /// it. The job that joins this to tip prep goes by it.
     pub fn end(&self) -> Option<PickupEnd> {
         self.end
+    }
+
+    /// How the latest fingerprint of the latest run ended, if one was taken.
+    pub fn fingerprint(&self) -> Option<Taken> {
+        self.fingerprint
+    }
+
+    /// Have the next run move to a new area before its first scan, for a tip
+    /// that has dipped where it is already.
+    pub fn start_in_a_new_area(&mut self, new: bool) {
+        self.new_area_first = new;
     }
 
     /// Whether the controller's limits allow what the pickup is set to do, for
@@ -116,7 +140,14 @@ impl<'a> Pickup<'a> {
         controller.within_limits(Command::Dip {
             depth_m: config.max_depth_m,
             peak_bias_v: config.bias_v,
-        })
+        })?;
+        match &config.fingerprint {
+            Some(fingerprint) => controller.within_limits(Command::Dip {
+                depth_m: fingerprint.max_approach_m,
+                peak_bias_v: config.bias_v,
+            }),
+            None => Ok(()),
+        }
     }
 
     /// Check what the run is bound to need later, and land.
@@ -125,6 +156,10 @@ impl<'a> Pickup<'a> {
         self.judge = ShiftJudge::read(rt.controller())?;
         rt.bias()?.set(self.config.bias_v)?;
         rt.z()?.set_setpoint(self.config.z_setpoint_a)?;
+        // Not down among the marks of its own dips first.
+        if self.new_area_first {
+            return self.move_to_new_area(rt);
+        }
         rt.z()?
             .calibrated_approach_within(self.approach_timeout, Some(self.landing.clone()))
     }
@@ -142,8 +177,10 @@ impl<'a> Pickup<'a> {
                 Step::Go(to) => state = to,
                 Step::End(end) => {
                     log::info!("Pickup over: {}", end.reason());
-                    // The tip has passed, with or without a place for it.
+                    // Without a fingerprint, at least where one belongs. The
+                    // tip has passed, with or without a place for it.
                     if end == PickupEnd::Passed
+                        && self.config.fingerprint.is_none()
                         && let Err(e) = self.place_close_up(rt)
                     {
                         log::error!("No place for a close-up: {e}");
@@ -153,10 +190,15 @@ impl<'a> Pickup<'a> {
                         needs_tip_prep: end.needs_tip_prep(),
                     }));
                     self.end = Some(end);
-                    // A tip that passed may carry an O atom or not, so
-                    // nothing is claimed about it.
-                    if matches!(end, PickupEnd::Contact | PickupEnd::OutOfRange) {
-                        rt.controller().set_tip(TipCondition::Damaged);
+                    // A tip that passed without a fingerprint may carry an
+                    // O atom or not, so nothing is claimed about it. With
+                    // one, the fingerprint has said so.
+                    match end {
+                        PickupEnd::Contact | PickupEnd::OutOfRange | PickupEnd::Unstable => {
+                            rt.controller().set_tip(TipCondition::Damaged);
+                        }
+                        PickupEnd::NotOxygen => rt.controller().set_tip(TipCondition::Sharp),
+                        _ => {}
                     }
                     return Ok(match end {
                         PickupEnd::Passed => Outcome::Completed,
@@ -205,12 +247,19 @@ impl<'a> Pickup<'a> {
                     return Ok(Seen::Contact);
                 }
                 let found = self.find_bands(rt)?;
+                // A fingerprint needs a stretch no dip has marked, with a
+                // bit to spare over the distance it keeps.
+                let keep_free_m = match self.config.fingerprint {
+                    Some(_) => self.config.close_up_height_m + 1.25 * MARK_M,
+                    None => 0.0,
+                };
                 self.sites = sites(
                     &found.bands,
                     &found.frame,
                     found.pixels,
                     self.config.max_spots,
                     self.config.reach_m(),
+                    keep_free_m,
                 );
                 Ok(Seen::Sites(self.sites.len()))
             }
@@ -224,6 +273,36 @@ impl<'a> Pickup<'a> {
                     return Ok(Seen::Contact);
                 }
                 Ok(Seen::Mean { hz })
+            }
+            State::Fingerprint => {
+                let Some(config) = self.config.fingerprint.clone() else {
+                    return Err(SpmError::Workflow(
+                        "a fingerprint without a config for it".into(),
+                    ));
+                };
+                // On the check scan, which has the least drift since. A
+                // search that fails leaves the tip as it is, like no place.
+                let frame = self.place_close_up(rt).unwrap_or_else(|e| {
+                    log::warn!("No close-up placed: {e}");
+                    None
+                });
+                let Some(frame) = frame else {
+                    return Ok(Seen::NoCloseUp);
+                };
+                let taken = fingerprint::take(rt, &config, self.signals, frame)?;
+                self.fingerprints += 1;
+                self.fingerprint = Some(taken);
+                // Where a tip changed it may have left something, like a dip.
+                if let (FingerprintEnd::TipChange, Some(line)) = (taken.end, taken.line) {
+                    let lines = f64::from(frame.height_m) / config.pixel_m;
+                    let down = 1.0 - (line as f64 + 0.5) / lines;
+                    self.changes.push(on_sample(&frame, 0.5, down));
+                }
+                Ok(Seen::Fingerprint {
+                    end: taken.end,
+                    taken: self.fingerprints,
+                    reached: taken.depth_m > config.max_approach_m - config.step_m / 2.0,
+                })
             }
         }
     }
@@ -247,14 +326,23 @@ impl<'a> Pickup<'a> {
 
     /// Say where the close-up belongs, going by the check scan: it has the
     /// least drift since.
-    fn place_close_up(&self, rt: &mut Rt) -> Result<(), SpmError> {
+    fn place_close_up(&self, rt: &mut Rt) -> Result<Option<ScanFrame>, SpmError> {
         let found = self.find_bands(rt)?;
         let want = CloseUp {
             height_m: self.config.close_up_height_m,
             margin_m: self.config.close_up_margin_m,
             clearance_m: MARK_M,
         };
-        match close_up_frame(&found.bands, &found.frame, found.pixels, &self.dips, want) {
+        let place = |avoid: &[Position]| {
+            close_up_frame(&found.bands, &found.frame, found.pixels, avoid, want)
+        };
+        // A dip leaves a mark for sure, a tip that changed only may have.
+        let frame = place(&[&self.dips[..], &self.changes[..]].concat()).or_else(|| {
+            (!self.changes.is_empty())
+                .then(|| place(&self.dips))
+                .flatten()
+        });
+        match frame {
             Some(frame) => rt.emit(Event::typed(&CloseUpEvent {
                 x_m: frame.center.x,
                 y_m: frame.center.y,
@@ -264,7 +352,7 @@ impl<'a> Pickup<'a> {
             })),
             None => log::warn!("No stretch of a band is free for a close-up"),
         }
-        Ok(())
+        Ok(frame)
     }
 
     fn move_to_new_area(&self, rt: &mut Rt) -> Result<(), SpmError> {
@@ -411,7 +499,10 @@ impl Routine for Pickup<'_> {
 
     fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError> {
         self.end = None;
+        self.fingerprints = 0;
+        self.fingerprint = None;
         self.dips.clear();
+        self.changes.clear();
         self.prepare(rt)?;
         // The operator's, put back afterwards: tip prep scans with them too.
         let frame = rt.scan()?.frame()?;

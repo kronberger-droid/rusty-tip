@@ -55,9 +55,9 @@ impl LogEvent for ScanEvent {
     const KIND: &'static str = "pickup/scan";
 }
 
-/// Where the close-up of the tip belongs: on a band of the check scan, clear
-/// of the dips. The close-up itself is not taken yet. Missing when there is
-/// no room for it.
+/// Where the close-up of the tip belongs, which is where its fingerprint is
+/// taken if one is: on a band of the check scan, clear of the dips. Missing
+/// when there is no room for it.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct CloseUpEvent {
     /// Center of the frame, in metres.
@@ -94,5 +94,5 @@ pub fn log_schema() -> ToolSchema {
         .with::<ScanEvent>()
         .with::<CloseUpEvent>()
         .with::<EndEvent>()
-        .including(crate::routine::log_schema())
+        .including(crate::fingerprint::log_schema())
 }

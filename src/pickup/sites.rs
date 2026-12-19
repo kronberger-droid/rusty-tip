@@ -38,18 +38,23 @@ impl Site {
 /// nearer to their ends. The dips at one go on for `reach_m` along the band,
 /// and all of that lies on it and clear of the other places. A band with no
 /// room for that gets none.
+///
+/// The first `keep_free_m` of a band stay without a dip, for a close-up, if
+/// the band has room for both. A shorter one is dipped into all the same: the
+/// close-up may fit on another.
 pub(super) fn sites(
     bands: &[Band],
     frame: &ScanFrame,
     pixels: (usize, usize),
     count: usize,
     reach_m: f64,
+    keep_free_m: f64,
 ) -> Vec<Site> {
     let on_bands: Vec<Vec<Site>> = bands
         .iter()
         .map(|band| {
             let (first, length) = start_and_length(band, frame, pixels);
-            starts(length, reach_m, count)
+            starts(length, reach_m, count, keep_free_m)
                 .into_iter()
                 .map(|start_m| Site {
                     at: first.shifted(start_m),
@@ -78,10 +83,17 @@ fn start_and_length(band: &Band, frame: &ScanFrame, (width, lines): (usize, usiz
 
 /// Where along a band of this length up to `count` spots start, the one
 /// nearest to its middle first.
-fn starts(length_m: f64, reach_m: f64, count: usize) -> Vec<f64> {
+fn starts(length_m: f64, reach_m: f64, count: usize, keep_free_m: f64) -> Vec<f64> {
     // What rounding leaves of an exact fit still counts as one.
     const SLACK_M: f64 = 1e-15;
-    let room = length_m - shortest_band(reach_m) + SLACK_M;
+    let needed = shortest_band(reach_m);
+    let kept = if length_m - keep_free_m + SLACK_M >= needed {
+        keep_free_m
+    } else {
+        0.0
+    };
+    let (band_m, length_m) = (length_m, length_m - kept);
+    let room = length_m - needed + SLACK_M;
     if room.is_nan() || room < 0.0 {
         return Vec::new();
     }
@@ -93,7 +105,8 @@ fn starts(length_m: f64, reach_m: f64, count: usize) -> Vec<f64> {
     from_middle.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
     from_middle
         .into_iter()
-        .map(|offset| (length_m - reach_m) / 2.0 + offset)
+        .map(|offset| kept + (length_m - reach_m) / 2.0 + offset)
+        .inspect(|start_m| debug_assert!(start_m + reach_m <= band_m + SLACK_M))
         .collect()
 }
 
@@ -219,7 +232,7 @@ mod tests {
             width: 10.0,
         };
         let bands = [upright(20.0), upright(80.0)];
-        let found = sites(&bands, &frame, (100, 100), 3, 2e-9);
+        let found = sites(&bands, &frame, (100, 100), 3, 2e-9, 0.0);
         assert_eq!(found.len(), 3);
         // The middle of the three on a band, then the one before it. The
         // dips go down the image, 1 nm to either side of the middle.
@@ -227,17 +240,27 @@ mod tests {
         close(found[0].shifted(2e-9), -3e-9, -1e-9);
         close(found[1].shifted(0.0), 3e-9, 1e-9);
         close(found[2].shifted(0.0), -3e-9, 4e-9);
-        assert!(sites(&[], &frame, (100, 100), 3, 2e-9).is_empty());
+        assert!(sites(&[], &frame, (100, 100), 3, 2e-9, 0.0).is_empty());
     }
 
     /// Whatever the length: on the band, and no dip in the mark of another.
+    #[test]
+    fn the_start_of_a_band_stays_free_if_the_dips_fit_beside_it() {
+        // 9 nm kept of 20 nm: two spots in the rest, where three fit before.
+        assert_eq!(starts(20e-9, 4e-9, 3, 9e-9), [10e-9, 15e-9]);
+        assert_eq!(starts(20e-9, 4e-9, 3, 0.0).len(), 3);
+        // No room for both, so the dips get the band.
+        assert_eq!(starts(12e-9, 4e-9, 3, 9e-9), starts(12e-9, 4e-9, 3, 0.0));
+        assert_eq!(starts(12e-9, 4e-9, 3, 0.0).len(), 2);
+    }
+
     #[test]
     fn the_dips_stay_on_the_band_and_off_each_other() {
         const REACH_M: f64 = 4e-9;
         let mut most = 0;
         for tenths_nm in 0..250 {
             let length = f64::from(tenths_nm) * 1e-10;
-            let mut starts = starts(length, REACH_M, 3);
+            let mut starts = starts(length, REACH_M, 3, 0.0);
             assert_eq!(starts.is_empty(), tenths_nm < 50, "{length}");
             assert!(starts.len() >= most, "{length}");
             most = starts.len();
@@ -251,9 +274,9 @@ mod tests {
             }
         }
         assert_eq!(most, 3);
-        assert!(starts(f64::NAN, REACH_M, 3).is_empty());
+        assert!(starts(f64::NAN, REACH_M, 3, 0.0).is_empty());
         // Every dip at a spot into the mark of the one before.
-        assert_eq!(starts(1.5e-9, 0.0, 3).len(), 1);
+        assert_eq!(starts(1.5e-9, 0.0, 3, 0.0).len(), 1);
     }
 
     const WANT: CloseUp = CloseUp {

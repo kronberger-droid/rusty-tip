@@ -3,8 +3,10 @@
 //! prep for as long as the pickup says the tip needs it.
 //!
 //! [`OTipJob`] makes one tip and ends. A tip that passes is one the dip
-//! changed and that still scans well; whether it carries an O atom is not
-//! told, see [`crate::pickup`].
+//! changed and that still scans well. Whether it carries an O atom is told
+//! by its [fingerprint](crate::fingerprint), if the pickup is set to take
+//! one: a tip the oxygen never repelled goes on to the next pickup as it is,
+//! in a new area.
 
 use std::path::Path;
 use std::time::Duration;
@@ -131,20 +133,30 @@ impl Job for OTipJob {
         // Tip prep may still take such a tip for sharp, and would send it
         // back as it is.
         let mut pulse_first = false;
+        // A metal tip its fingerprint found clean dips again as it is.
+        let mut sharp_already = false;
         for round in 1..=o_tip.max_rounds {
-            log::info!("Round {round}: tip prep");
-            let mut prep =
-                TipPrep::new(app, signals.freq_shift, signals.current).pulse_first(pulse_first);
-            match run_routine(cx.controller, cx.events, &shutdown, &mut prep)? {
-                Outcome::Completed => {}
-                gave_up => return Ok(gave_up),
+            if !sharp_already {
+                log::info!("Round {round}: tip prep");
+                let mut prep =
+                    TipPrep::new(app, signals.freq_shift, signals.current).pulse_first(pulse_first);
+                match run_routine(cx.controller, cx.events, &shutdown, &mut prep)? {
+                    Outcome::Completed => {}
+                    gave_up => return Ok(gave_up),
+                }
             }
 
             log::info!("Round {round}: pickup");
+            // Not into the marks of its own dips.
+            pickup.start_in_a_new_area(sharp_already);
             let outcome = run_routine(cx.controller, cx.events, &shutdown, &mut pickup)?;
             // Without an end it was stopped, or out of time.
             match pickup.end() {
-                Some(end) if end.needs_tip_prep() => pulse_first = end.needs_pulse(),
+                Some(end) if end.needs_tip_prep() => {
+                    pulse_first = end.needs_pulse();
+                    sharp_already = false;
+                }
+                Some(end) if end.dips_again() => sharp_already = true,
                 _ => return Ok(outcome),
             }
         }

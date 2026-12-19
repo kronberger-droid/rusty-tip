@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::sites::shortest_band;
+use crate::fingerprint::FingerprintConfig;
 
 /// Units are SI. Depths count from the height the Z loop holds at `bias_v`
 /// and `z_setpoint_a`, positive past it toward the surface.
@@ -57,6 +58,14 @@ pub struct PickupConfig {
     pub close_up_height_m: f64,
     /// Bare surface to either side of the band in the close-up.
     pub close_up_margin_m: f64,
+    /// How to take a fingerprint of a tip the check passed, in that close-up
+    /// and with the tip still landed. Unset, none is taken and the place for
+    /// it is only logged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<FingerprintConfig>,
+    /// Fingerprints of one run. Another is taken when the tip changed in
+    /// one, after a check scan of the new tip.
+    pub max_fingerprints: usize,
     /// Time limit for the run. Unset, there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_duration_secs: Option<u64>,
@@ -84,6 +93,8 @@ impl Default for PickupConfig {
             freq_shift_bounds: [-5.0, 0.0],
             close_up_height_m: 6e-9,
             close_up_margin_m: 2e-9,
+            fingerprint: None,
+            max_fingerprints: 3,
             max_duration_secs: None,
         }
     }
@@ -129,6 +140,22 @@ impl PickupConfig {
         let [low, high] = self.freq_shift_bounds;
         if low.is_nan() || high.is_nan() || low >= high {
             return Err("pickup.freq_shift_bounds has to be [lowest, highest]".into());
+        }
+        if let Some(fingerprint) = &self.fingerprint {
+            fingerprint.validate()?;
+            let needed = fingerprint.frame_height_m();
+            if self.close_up_height_m < needed {
+                return Err(format!(
+                    "a fingerprint to {:.0} pm in steps of {:.0} pm needs \
+                     pickup.close_up_height_m of {:.1} nm or more",
+                    fingerprint.max_approach_m * 1e12,
+                    fingerprint.step_m * 1e12,
+                    needed * 1e9,
+                ));
+            }
+            if self.max_fingerprints == 0 {
+                return Err("pickup.max_fingerprints has to be 1 or more".into());
+            }
         }
         if self.scan_pixels == 0 || self.max_areas == 0 || self.max_spots == 0 {
             return Err("pickup.scan_pixels, max_areas and max_spots have to be 1 or more".into());

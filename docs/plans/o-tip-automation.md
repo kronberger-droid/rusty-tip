@@ -38,7 +38,14 @@ A largest approach and a limit on the frequency shift of the bare Cu end it as w
 Built as `fingerprint::take`: the loop is let go over the bare Cu in the corner the scan starts in, and the tip steps 20 pm nearer after every period, but only while the band is in sight.
 The first four periods go by before it is, so 320 pm need a frame of 23 periods, 8.3 nm along the rows.
 It has to run right after the check scan with the tip still landed: a frame placed on that scan does not survive a withdraw.
-Open: the bias while the loop is off, and what the job does with a tip the oxygen never repelled.
+The pickup takes it: a tip the oxygen repelled passes as an O tip, a metal tip dips again in a new area without tip prep, and a tip that changed is scanned again and gets another fingerprint.
+A tip that reaches 320 pm with its lines growing apart is left undecided and ends the job, since calling it metal would dip its oxygen away.
+The limit of 0.9 on how alike the lines still are was read off 80 runs of the mock, whose image with the loop off is invented, so it is a guess for the instrument.
+On 160 other O tips of the mock, 131 are repelled, 23 left undecided, 2 pass for metal and 4 for a tip that changed; of 160 metal tips 158 are told as metal, one is left undecided and one passes for a tip that changed.
+The bias is 0 V while the loop is off.
+One end of every band is kept free of dips for the close-up, which leaves a band of 20 nm two spots to dip at instead of three.
+A second fingerprint goes elsewhere if the band has room, which it has beside the first dips of a spot and not beside all five.
+Open: a routine that finds the bias the least current flows at.
 Every line is stored with its height.
 A multi-pass version with a fixed offset may follow.
 
