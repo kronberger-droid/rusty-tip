@@ -1,0 +1,209 @@
+//! Taking a fingerprint: a close-up of a band of CuOx rows, scanned with the
+//! Z loop off while the tip comes nearer, until the oxygen repels it.
+//!
+//! The frame lies along the band with its lines across the rows, as the
+//! [pickup](crate::pickup) places it. The loop is let go over the bare Cu in
+//! the corner the scan starts in, and every line is judged by a
+//! [`StopCheck`](crate::analyzer::fingerprint::StopCheck) as it is read.
+//! After each period along the rows the tip steps nearer, but only while the
+//! check sees the band: it never comes nearer blind.
+//!
+//! [`take`] does it with the tip where it is, for a routine that has just
+//! scanned the band. [`Fingerprint`] is the routine around it, which lands
+//! first, for trying it at a frame set by hand.
+//!
+//! However it ends, the tip goes back to the height the loop held, the scan
+//! stops, the loop closes, and the scan settings are put back, in that order.
+
+mod runner;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::analyzer::fingerprint::StopConfig;
+use crate::experiment_log::{LogEvent, ToolSchema};
+
+pub use runner::{Fingerprint, Taken, take};
+
+/// Periods along the rows a [`StopCheck`](crate::analyzer::fingerprint::StopCheck)
+/// needs before it sees the band, and to believe that the oxygen repels.
+const WARM_UP_PERIODS: usize = 4;
+const STOP_PERIODS: usize = 3;
+
+/// Units are SI. Depths count from the height the Z loop holds, positive
+/// toward the surface.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct FingerprintConfig {
+    /// Bias and current the Z loop holds before it is let go. Only the
+    /// [`Fingerprint`] routine sets them; [`take`] goes by what is set.
+    pub bias_v: f64,
+    pub z_setpoint_a: f64,
+    /// Bias while the loop is off. Unset, the one it had. The tip comes
+    /// several hundred pm nearer than the loop held it, where a bias made
+    /// for tunnelling draws a current the preamplifier cannot take.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_bias_v: Option<f64>,
+    /// Distance between two pixels and between two lines.
+    pub pixel_m: f64,
+    /// Speed along the lines, in m/s both ways. Unset, the one the
+    /// controller is set to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_speed_m_s: Option<f64>,
+    /// Wait over the bare Cu before the loop is let go.
+    pub settle_ms: u64,
+    /// How much nearer the tip goes after every period along the rows.
+    pub step_m: f64,
+    /// The nearest it goes. `max_dip_m` of the limits file has to allow it.
+    pub max_approach_m: f64,
+    /// Periods along the rows without a band in sight after which it gives
+    /// up.
+    pub blind_periods: usize,
+    /// Frequency shift on the bare Cu below which it gives up. Unset, there
+    /// is no such limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_bare_shift_hz: Option<f64>,
+    /// When to stop.
+    pub stop: StopConfig,
+}
+
+impl Default for FingerprintConfig {
+    fn default() -> Self {
+        Self {
+            bias_v: -0.2,
+            z_setpoint_a: 100e-12,
+            scan_bias_v: None,
+            pixel_m: 0.02e-9,
+            scan_speed_m_s: None,
+            settle_ms: 500,
+            step_m: 20e-12,
+            max_approach_m: 320e-12,
+            blind_periods: 3,
+            min_bare_shift_hz: None,
+            stop: StopConfig::default(),
+        }
+    }
+}
+
+impl FingerprintConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value) in [
+            ("z_setpoint_a", Some(self.z_setpoint_a)),
+            ("pixel_m", Some(self.pixel_m)),
+            ("step_m", Some(self.step_m)),
+            ("max_approach_m", Some(self.max_approach_m)),
+            ("scan_speed_m_s", self.scan_speed_m_s),
+        ] {
+            if let Some(value) = value
+                && (!value.is_finite() || value <= 0.0)
+            {
+                return Err(format!(
+                    "fingerprint.{name} has to be positive, not {value}"
+                ));
+            }
+        }
+        if self.blind_periods == 0 {
+            return Err("fingerprint.blind_periods has to be 1 or more".into());
+        }
+        Ok(())
+    }
+
+    /// Steps from the height the loop held to the nearest the tip goes.
+    pub fn steps(&self) -> usize {
+        // What rounding leaves of an exact fit is no step.
+        (self.max_approach_m / self.step_m - 1e-6).ceil().max(1.0) as usize
+    }
+
+    /// Length along the rows a frame needs for the tip to get all the way
+    /// and a stop there still to be seen.
+    pub fn frame_height_m(&self) -> f64 {
+        (WARM_UP_PERIODS + self.steps() + STOP_PERIODS) as f64 * self.stop.along_row_m
+    }
+}
+
+/// How a fingerprint ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FingerprintEnd {
+    /// The oxygen repelled the tip: this is the fingerprint.
+    Repulsion,
+    /// The tip changed on the way.
+    TipChange,
+    /// The tip went as near as it may, or the frame ended, without either.
+    NoStop,
+    /// No band showed for too long.
+    NoBand,
+    /// The frequency shift on the bare Cu fell below its limit.
+    ShiftLimit,
+    /// The tip touched the surface.
+    Contact,
+}
+
+impl FingerprintEnd {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Repulsion => "the oxygen repelled the tip",
+            Self::TipChange => "the tip changed during the fingerprint",
+            Self::NoStop => "the oxygen never repelled the tip",
+            Self::NoBand => "no band showed in the fingerprint",
+            Self::ShiftLimit => "the frequency shift on the bare Cu fell below its limit",
+            Self::Contact => "the tip touched the surface during the fingerprint",
+        }
+    }
+}
+
+/// One line, both directions, as it was judged.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct LineEvent {
+    /// In the order scanned, from 0.
+    pub line: usize,
+    /// How far past the height the loop held the tip was told to be.
+    pub depth_m: f64,
+    /// Mean frequency shift at both ends of the line, in Hz.
+    pub bare_shift_hz: f64,
+    /// Correlation of the profiles across the rows on the oxygen and on the
+    /// copper lines. Missing while no band shows.
+    pub correlation: Option<f64>,
+}
+
+impl LogEvent for LineEvent {
+    const KIND: &'static str = "fingerprint/line";
+}
+
+/// How the fingerprint ended, and where.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EndEvent {
+    pub end: FingerprintEnd,
+    /// The last line judged, missing if none was.
+    pub line: Option<usize>,
+    pub depth_m: f64,
+}
+
+impl LogEvent for EndEvent {
+    const KIND: &'static str = "fingerprint/end";
+}
+
+/// Everything a fingerprint log can contain beyond the built-in events.
+pub fn log_schema() -> ToolSchema {
+    ToolSchema::new("fingerprint")
+        .with::<LineEvent>()
+        .with::<EndEvent>()
+        .including(crate::routine::log_schema())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frame_has_to_hold_the_warm_up_every_step_and_the_stop() {
+        let config = FingerprintConfig::default();
+        assert_eq!(config.steps(), 16);
+        assert!((config.frame_height_m() - 23.0 * 0.361e-9).abs() < 1e-15);
+        let coarse = FingerprintConfig {
+            step_m: 50e-12,
+            ..FingerprintConfig::default()
+        };
+        assert_eq!(coarse.steps(), 7);
+    }
+}

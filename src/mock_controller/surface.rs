@@ -608,8 +608,11 @@ impl SurfaceSim {
     }
 
     fn begin(&mut self, number: usize, frame: ScanFrame, up: bool, obs: &mut MockObservations) {
-        obs.scanned_tips.clear();
-        obs.scanned_depths_m.clear();
+        // What a scan that is over was scanned with stays on record.
+        if obs.scan_running || self.scan.is_none() {
+            obs.scanned_tips.clear();
+            obs.scanned_depths_m.clear();
+        }
         self.scan = Some(Scan::new(number, frame, obs.scan_buffer.clone(), up));
     }
 
