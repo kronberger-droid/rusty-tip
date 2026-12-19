@@ -181,7 +181,7 @@ fn lies_inside(frame: &ScanFrame, image: &ScanFrame) -> bool {
 
 /// The place under a point of the image, given as parts of its width from
 /// the left and of its height from the top. The frame turns clockwise.
-fn on_sample(frame: &ScanFrame, right: f64, down: f64) -> Position {
+pub(crate) fn on_sample(frame: &ScanFrame, right: f64, down: f64) -> Position {
     let right = (right - 0.5) * f64::from(frame.width_m);
     let up = (0.5 - down) * f64::from(frame.height_m);
     let (sin, cos) = f64::from(-frame.angle_deg).to_radians().sin_cos();

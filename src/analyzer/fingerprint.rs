@@ -180,6 +180,33 @@ impl StopCheck {
         self.contrast
     }
 
+    /// Whether the last four periods show a band with bare copper to either
+    /// side of it, as a fingerprint is framed. A tilted piece of bare copper
+    /// has a dark side too, but that one reaches the end of the lines.
+    ///
+    /// The stops do not go by this: they take whatever is darkest for the
+    /// band. It is for whoever moves the tip, not to move it blind.
+    pub fn sees_band(&self) -> bool {
+        let Some(from) = self.lines.len().checked_sub(4 * self.period) else {
+            return false;
+        };
+        // From the first dark column to the last, since rows that stand out
+        // more than the band does cut it into pieces.
+        let columns = column_means(&self.lines[from..]);
+        let Some(edge) = dark_below(&columns) else {
+            return false;
+        };
+        let mut dark = (0..columns.len()).filter(|c| columns[*c] < edge);
+        let Some(first) = dark.next() else {
+            return false;
+        };
+        let last = dark.next_back().unwrap_or(first);
+        // Noise alone has dark columns all over, up to the ends.
+        let row = self.pixels(self.config.row_spacing_m);
+        let inside = first >= row / 2 && last + row / 2 < columns.len();
+        inside && last - first >= row
+    }
+
     fn pixels(&self, m: f64) -> usize {
         (m / self.pixel_m) as usize
     }
@@ -361,14 +388,19 @@ fn rests(heights: &[f64]) -> Vec<Vec<f64>> {
         .collect()
 }
 
+/// Halfway between the darkest column and the bare copper.
+fn dark_below(columns: &[f64]) -> Option<f64> {
+    let mut sorted = columns.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let bare = sorted.get(sorted.len() * 9 / 10)?;
+    Some((sorted[0] + bare) / 2.0)
+}
+
 /// Where the band is: the longest stretch that is darker than halfway between
 /// its darkest column and the bare copper. Gaps of up to two columns belong
 /// to it.
 fn band(columns: &[f64]) -> Option<Range<usize>> {
-    let mut sorted = columns.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let bare = sorted.get(sorted.len() * 9 / 10)?;
-    let edge = (sorted[0] + bare) / 2.0;
+    let edge = dark_below(columns)?;
 
     let mut longest: Option<Range<usize>> = None;
     let mut run: Option<Range<usize>> = None;
@@ -609,6 +641,27 @@ mod tests {
             ..Surface::default()
         };
         assert_eq!(surface.scan(), None);
+    }
+
+    #[test]
+    fn a_band_is_seen_only_with_copper_on_both_sides() {
+        let seen = |line: fn(usize) -> Vec<f64>| {
+            let mut check = StopCheck::new(StopConfig::default(), PIXEL_M, PIXEL_M).unwrap();
+            for l in 0..4 * PERIOD {
+                assert!(!check.sees_band(), "before four periods");
+                check.push(line(l), 0.0).unwrap();
+            }
+            check.sees_band()
+        };
+        assert!(seen(|l| Surface::default().line(l)));
+        // Bare copper that slopes by 0.3 Hz over the line.
+        assert!(!seen(|l| {
+            let slope = |pixel: usize| -10.0 - pixel as f64 * 1e-3 + noise(l, pixel);
+            (0..300).map(slope).collect()
+        }));
+        assert!(!seen(|l| (0..300)
+            .map(|pixel| -10.0 + noise(l, pixel))
+            .collect()));
     }
 
     #[test]

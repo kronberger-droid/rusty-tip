@@ -8,6 +8,7 @@ pub mod spm_error;
 pub mod action;
 pub mod controllers;
 pub mod drift;
+pub mod fingerprint;
 pub mod guarded;
 pub mod limits;
 #[doc(hidden)]
