@@ -7,10 +7,11 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use env_logger::Env;
-use log::{error, info};
+use log::{error, info, warn};
 
 use rusty_tip::event::ConsoleLogger;
 use rusty_tip::o_tip::{OTipConfig, OTipJob};
+use rusty_tip::pickup::PickupEnd;
 use rusty_tip::routine::Outcome;
 use rusty_tip::session::{Backend, NanonisBackend, Session};
 use rusty_tip::shutdown::ShutdownFlag;
@@ -28,15 +29,20 @@ struct Args {
     log_level: Option<String>,
 }
 
-/// 0 for a tip that passed, 2 for a run that ended without one, 1 for an
-/// error, as `tip-prep` has it.
+/// 0 for a finished tip, 2 for a run that ended without one, 1 for an error,
+/// as `tip-prep` has it. A finished tip passed, or was left unverified.
 fn main() -> ExitCode {
     match run(&Args::parse()) {
-        Ok(Outcome::Completed) => {
+        Ok((Outcome::Completed, Some(PickupEnd::Unverified))) => {
+            let why = PickupEnd::Unverified.reason();
+            warn!("A tip is finished, but unverified: {why}");
+            ExitCode::SUCCESS
+        }
+        Ok((Outcome::Completed, _)) => {
             info!("A tip passed");
             ExitCode::SUCCESS
         }
-        Ok(outcome) => {
+        Ok((outcome, _)) => {
             let (name, detail) = outcome.log_name();
             error!("No tip: {name} {}", detail.unwrap_or_default());
             ExitCode::from(2)
@@ -49,7 +55,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: &Args) -> Result<Outcome, Box<dyn std::error::Error>> {
+fn run(args: &Args) -> Result<(Outcome, Option<PickupEnd>), Box<dyn std::error::Error>> {
     let config = OTipConfig::load(&args.config)?;
     let level = args
         .log_level
@@ -73,5 +79,5 @@ fn run(args: &Args) -> Result<Outcome, Box<dyn std::error::Error>> {
     let mut job = OTipJob::new(config);
     let outcome = session.run(&mut job, &shutdown, vec![Box::new(ConsoleLogger)]);
     session.disconnect();
-    Ok(outcome?)
+    Ok((outcome?, job.end()))
 }

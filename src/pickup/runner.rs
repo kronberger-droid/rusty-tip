@@ -200,9 +200,10 @@ impl<'a> Pickup<'a> {
                         PickupEnd::NotOxygen => rt.controller().set_tip(TipCondition::Sharp),
                         _ => {}
                     }
-                    return Ok(match end {
-                        PickupEnd::Passed => Outcome::Completed,
-                        missed => Outcome::NotReached(missed.reason()),
+                    return Ok(if end.finished() {
+                        Outcome::Completed
+                    } else {
+                        Outcome::NotReached(end.reason())
                     });
                 }
             }

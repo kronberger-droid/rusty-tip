@@ -55,7 +55,9 @@ pub enum PickupEnd {
     /// The tip scans well, but the oxygen never repelled it as near as it
     /// may go: a metal tip, which can dip again as it is.
     NotOxygen,
-    /// The tip scans well, but no fingerprint of it could be taken.
+    /// The tip scans well, but no fingerprint of it could be taken, or it
+    /// stayed undecided. The tip is left as it is and counts as finished,
+    /// with nobody to vouch for it.
     Unverified,
     /// The tip changed in every fingerprint.
     Unstable,
@@ -79,6 +81,11 @@ impl PickupEnd {
         )
     }
 
+    /// Whether the run is over with a tip to keep, vouched for or not.
+    pub fn finished(self) -> bool {
+        matches!(self, Self::Passed | Self::Unverified)
+    }
+
     /// Whether the tip is fit for another pickup as it is, somewhere else.
     pub fn dips_again(self) -> bool {
         self == Self::NotOxygen
@@ -100,7 +107,7 @@ impl PickupEnd {
         match self {
             Self::Passed => "the dip changed the tip, and its frequency shift is in range",
             Self::NotOxygen => "the oxygen never repelled the tip in its fingerprint",
-            Self::Unverified => "no fingerprint of the tip could be taken",
+            Self::Unverified => "no fingerprint vouches for the tip",
             Self::Unstable => "the tip changed in every fingerprint",
             Self::Contact => "the tip is in contact",
             Self::OutOfRange => "the frequency shift is out of range after the dip",
@@ -349,6 +356,8 @@ mod tests {
         ] {
             assert_eq!(end.dips_again(), end == NotOxygen);
             assert!(!(end.dips_again() && end.needs_tip_prep()));
+            assert_eq!(end.finished(), matches!(end, Passed | Unverified));
+            assert!(!(end.finished() && (end.dips_again() || end.needs_tip_prep())));
         }
         assert!(Unstable.needs_tip_prep() && Unstable.needs_pulse());
     }

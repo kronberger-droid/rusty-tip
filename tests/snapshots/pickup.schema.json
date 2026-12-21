@@ -281,7 +281,7 @@
               },
               {
                 "const": "unverified",
-                "description": "The tip scans well, but no fingerprint of it could be taken.",
+                "description": "The tip scans well, but no fingerprint of it could be taken, or it\nstayed undecided. The tip is left as it is and counts as finished,\nwith nobody to vouch for it.",
                 "type": "string"
               },
               {

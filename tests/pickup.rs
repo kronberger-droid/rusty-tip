@@ -597,9 +597,9 @@ fn a_tip_without_a_place_for_its_fingerprint_is_unverified() {
     let mut setup = with_fingerprint(picks_up());
     setup.finder = Box::new(FailsLater(Cell::new(false)));
     let run = setup.run();
-    let end = PickupEnd::Unverified;
-    assert_eq!(run.end, Some(end));
-    assert_eq!(run.result.unwrap(), Outcome::NotReached(end.reason()));
+    assert_eq!(run.end, Some(PickupEnd::Unverified));
+    // Finished all the same: the tip is left as it is.
+    assert_eq!(run.result.unwrap(), Outcome::Completed);
     assert_eq!(run.tip, None, "nothing is claimed about it");
     assert_eq!(run.obs.count("scan_action"), 2, "overview and check");
 }

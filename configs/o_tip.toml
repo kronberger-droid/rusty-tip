@@ -95,7 +95,8 @@ step_m = 20e-12
 max_approach_m = 320e-12
 # A tip the oxygen never repelled counts as a metal tip only if its oxygen and
 # copper lines were still this much alike at the end (their correlation).
-# Below it the tip is left as it is and the job ends unverified.
+# Below it the tip is left as it is, and the job is finished with a tip
+# nobody vouches for.
 metal_correlation = 0.9
 # Frequency shift on the bare Cu below which it gives up (in Hz), no limit if
 # not given

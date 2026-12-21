@@ -6,7 +6,8 @@
 //! changed and that still scans well. Whether it carries an O atom is told
 //! by its [fingerprint](crate::fingerprint), if the pickup is set to take
 //! one: a tip the oxygen never repelled goes on to the next pickup as it is,
-//! in a new area.
+//! in a new area. A tip whose fingerprint could not be taken or stayed
+//! undecided ends the job as finished too, unverified.
 
 use std::path::Path;
 use std::time::Duration;
@@ -19,7 +20,7 @@ use crate::analyzer::cuox_mask::CuoxMaskFinder;
 use crate::analyzer::rows::RowFinder;
 use crate::config::AppConfig;
 use crate::experiment_log::ToolSchema;
-use crate::pickup::{Pickup, PickupConfig, PickupSignals};
+use crate::pickup::{Pickup, PickupConfig, PickupEnd, PickupSignals};
 use crate::routine::{Outcome, run_routine};
 use crate::session::{Job, JobCx};
 use crate::spm_error::SpmError;
@@ -86,6 +87,7 @@ pub fn log_schema() -> ToolSchema {
 pub struct OTipJob {
     config: OTipConfig,
     finder: Box<dyn RowFinder>,
+    end: Option<PickupEnd>,
 }
 
 impl OTipJob {
@@ -93,7 +95,14 @@ impl OTipJob {
         Self {
             config,
             finder: Box::new(CuoxMaskFinder::default()),
+            end: None,
         }
+    }
+
+    /// How the pickup of the latest round ended, if it got that far. A job
+    /// that completed has a tip that passed, or one left unverified.
+    pub fn end(&self) -> Option<PickupEnd> {
+        self.end
     }
 
     /// Find the bands with this one.
@@ -120,6 +129,7 @@ impl Job for OTipJob {
     /// to go on. Leaves the tip withdrawn.
     fn run(&mut self, cx: JobCx<'_>) -> Result<Outcome, SpmError> {
         self.config.validate().map_err(SpmError::Workflow)?;
+        self.end = None;
         let OTipConfig { app, pickup, o_tip } = &self.config;
         let shutdown = match o_tip.max_duration_secs {
             Some(secs) => cx.shutdown.with_deadline(Duration::from_secs(secs)),
@@ -150,8 +160,9 @@ impl Job for OTipJob {
             // Not into the marks of its own dips.
             pickup.start_in_a_new_area(sharp_already);
             let outcome = run_routine(cx.controller, cx.events, &shutdown, &mut pickup)?;
+            self.end = pickup.end();
             // Without an end it was stopped, or out of time.
-            match pickup.end() {
+            match self.end {
                 Some(end) if end.needs_tip_prep() => {
                     pulse_first = end.needs_pulse();
                     sharp_already = false;
