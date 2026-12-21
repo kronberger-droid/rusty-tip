@@ -1,7 +1,7 @@
 //! When to stop a fingerprint: the close-up of a band of CuOx rows that is
 //! scanned with the Z loop off while the tip comes nearer.
 //!
-//! The s run across the rows, so along the scan they pass over oxygen and
+//! The lines of the scan run across the rows, so along the scan they pass over oxygen and
 //! copper in turn, one period every 0.361 nm. [`StopCheck`] takes the lines
 //! as they are scanned and looks for two things:
 //!

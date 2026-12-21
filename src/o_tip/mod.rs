@@ -222,12 +222,19 @@ impl Job for OTipJob {
             };
             cx.events.emit(Event::typed(&event));
             log::info!("Tip {tip} of {}: {event:?}", o_tip.tips);
+            if end == Some(PickupEnd::Unverified) {
+                log::warn!("Tip {tip}: {}", PickupEnd::Unverified.reason());
+            }
             self.made.push(event);
 
             missed = if end.is_some() { 0 } else { missed + 1 };
-            if missed == MISSES_IN_A_ROW || (end.is_none() && tip == o_tip.tips) {
-                return Ok(Outcome::NotReached("no tip passed in the rounds it had"));
+            if missed == MISSES_IN_A_ROW {
+                break;
             }
+        }
+        // Completed is every tip asked for, not the last one alone.
+        if self.made.iter().any(|tip| tip.end.is_none()) {
+            return Ok(Outcome::NotReached("no tip passed in the rounds it had"));
         }
         Ok(Outcome::Completed)
     }

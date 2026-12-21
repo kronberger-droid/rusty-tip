@@ -42,8 +42,8 @@ pub struct FingerprintConfig {
     pub bias_v: f64,
     #[schemars(extend("x-unit" = "A"))]
     pub z_setpoint_a: f64,
-    /// Bias while the loop is off, near zero unless told otherwise. Unset,
-    /// the one the loop had. The tip comes several hundred pm nearer than the
+    /// Bias while the loop is off, 0 V unless told otherwise. `None` keeps
+    /// the one the loop had, which a config file cannot ask for. The tip comes several hundred pm nearer than the
     /// loop held it, where a bias made for tunnelling draws a current the
     /// preamplifier cannot take. Best would be the bias the least current
     /// flows at on this surface, which nothing finds yet.

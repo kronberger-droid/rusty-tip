@@ -302,7 +302,7 @@ impl<'a> Pickup<'a> {
                 Ok(Seen::Fingerprint {
                     end: taken.end,
                     taken: self.fingerprints,
-                    reached: taken.depth_m > config.max_approach_m - config.step_m / 2.0,
+                    reached: taken.reached,
                 })
             }
         }

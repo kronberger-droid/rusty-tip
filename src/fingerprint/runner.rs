@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use nanonis_rs::scan::{ScanFrame, ScanPropsBuilder};
 
-use super::{EndEvent, FingerprintConfig, FingerprintEnd, LineEvent, WARM_UP_PERIODS};
+use super::{
+    EndEvent, FingerprintConfig, FingerprintEnd, LineEvent, STOP_PERIODS, WARM_UP_PERIODS,
+};
 use crate::action::scan::ScanDirectionParam;
 use crate::analyzer::fingerprint::{Stop, StopCheck};
 use crate::config::AppConfig;
@@ -29,6 +31,9 @@ pub struct Taken {
     pub line: Option<usize>,
     /// How far past the height the loop held the tip was then.
     pub depth_m: f64,
+    /// Whether the whole approach was made and the tip watched there for
+    /// as long as a stop takes. Without that, no stop says nothing.
+    pub reached: bool,
 }
 
 /// Whether the controller's limits allow what a fingerprint is set to do.
@@ -109,10 +114,13 @@ pub fn take(
                     end: FingerprintEnd::Contact,
                     line: None,
                     depth_m: 0.0,
+                    reached: false,
                 });
             }
-            rt.z()?.feedback(false)?;
+            // Read first: once the loop is let go, the way back has to be
+            // known whatever fails.
             let held = rt.z()?.position()?;
+            rt.z()?.feedback(false)?;
             held_m.set(Some(held));
             if let Some(volts) = config.scan_bias_v {
                 rt.bias()?.set(volts)?;
@@ -212,7 +220,10 @@ fn scan(
         end: FingerprintEnd::NoStop,
         line: None,
         depth_m: 0.0,
+        reached: false,
     };
+    // Lines scanned, and how many of them before the last step was made.
+    let (mut seen, mut at_limit) = (0, None);
     let mut blind = 0;
     // How alike the oxygen and the copper lines were, line by line.
     let mut alike: Vec<f64> = Vec::new();
@@ -225,6 +236,7 @@ fn scan(
             if alike[last..].iter().any(|c| *c < config.metal_correlation) {
                 taken.end = FingerprintEnd::Turning;
             }
+            taken.reached = at_limit.is_some_and(|at: usize| seen - at >= STOP_PERIODS * period);
             return Ok(taken);
         };
         for line in lines {
@@ -292,6 +304,7 @@ fn scan(
             }
 
             let scanned = line.index + 1;
+            seen = scanned;
             if scanned < WARM_UP_PERIODS * period {
                 continue;
             }
@@ -305,6 +318,9 @@ fn scan(
             if rested && in_sight && taken.depth_m < config.max_approach_m {
                 taken.depth_m = (taken.depth_m + config.step_m).min(config.max_approach_m);
                 rt.z()?.move_to(held_m + nearer * taken.depth_m)?;
+                if taken.depth_m >= config.max_approach_m {
+                    at_limit = Some(scanned);
+                }
             }
         }
     }
