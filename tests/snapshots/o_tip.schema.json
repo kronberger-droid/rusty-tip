@@ -2,6 +2,150 @@
   "tool": "o_tip",
   "kinds": [
     {
+      "kind": "o_tip/tip",
+      "schema": {
+        "$defs": {
+          "FingerprintEnd": {
+            "description": "How a fingerprint ended.",
+            "oneOf": [
+              {
+                "const": "repulsion",
+                "description": "The oxygen repelled the tip: this is the fingerprint.",
+                "type": "string"
+              },
+              {
+                "const": "tip_change",
+                "description": "The tip changed on the way.",
+                "type": "string"
+              },
+              {
+                "const": "no_stop",
+                "description": "The tip went as near as it may, or the frame ended, without either.",
+                "type": "string"
+              },
+              {
+                "const": "no_band",
+                "description": "No band showed for too long.",
+                "type": "string"
+              },
+              {
+                "const": "turning",
+                "description": "The oxygen did not repel the tip, but its lines and the copper's were\ngrowing apart when the scan ended: too early to call it a metal tip.",
+                "type": "string"
+              },
+              {
+                "const": "shift_limit",
+                "description": "The frequency shift on the bare Cu fell below its limit.",
+                "type": "string"
+              },
+              {
+                "const": "contact",
+                "description": "The tip touched the surface.",
+                "type": "string"
+              }
+            ]
+          },
+          "PickupEnd": {
+            "description": "How a pickup ends.",
+            "oneOf": [
+              {
+                "const": "passed",
+                "description": "A dip changed the tip, and it is still good enough to scan with.\nWhere fingerprints are taken, the oxygen repelled it in one as well.",
+                "type": "string"
+              },
+              {
+                "const": "not_oxygen",
+                "description": "The tip scans well, but the oxygen never repelled it as near as it\nmay go: a metal tip, which can dip again as it is.",
+                "type": "string"
+              },
+              {
+                "const": "unverified",
+                "description": "The tip scans well, but no fingerprint of it could be taken, or it\nstayed undecided. The tip is left as it is and counts as finished,\nwith nobody to vouch for it.",
+                "type": "string"
+              },
+              {
+                "const": "unstable",
+                "description": "The tip changed in every fingerprint.",
+                "type": "string"
+              },
+              {
+                "const": "contact",
+                "description": "In contact, which only tip prep gets out of.",
+                "type": "string"
+              },
+              {
+                "const": "out_of_range",
+                "description": "A dip changed the tip to one out of range.",
+                "type": "string"
+              },
+              {
+                "const": "no_change",
+                "description": "No dip changed the tip, at any spot and depth.",
+                "type": "string"
+              },
+              {
+                "const": "no_bands",
+                "description": "No band in any area, or none long enough for the dips at a spot.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One tip of the job, when the job is done with it.",
+        "properties": {
+          "depth_m": {
+            "description": "How far past the height the loop held the tip was then.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "end": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PickupEnd"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How its last pickup ended: `passed` or `unverified`. Missing for a\ntip that ran out of rounds."
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FingerprintEnd"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How its last fingerprint ended, if one was taken."
+          },
+          "rounds": {
+            "description": "Rounds of tip prep and pickup it took.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tip": {
+            "description": "Which one, counted from 1.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tip",
+          "rounds"
+        ],
+        "title": "TipEvent",
+        "type": "object"
+      }
+    },
+    {
       "kind": "tip_prep/cycle",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
