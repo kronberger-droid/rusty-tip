@@ -1364,7 +1364,7 @@
             "type": "number"
           },
           "z_m": {
-            "description": "Z of the trace in metres, line by line from the top of the image.",
+            "description": "Heights of the trace in metres, line by line from the top of the\nimage: Z, turned over where it rises toward the surface.",
             "items": {
               "items": {
                 "format": "float",

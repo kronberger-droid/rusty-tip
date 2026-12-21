@@ -62,7 +62,8 @@ pub struct ImageEvent {
     pub check: bool,
     pub width_m: f64,
     pub height_m: f64,
-    /// Z of the trace in metres, line by line from the top of the image.
+    /// Heights of the trace in metres, line by line from the top of the
+    /// image: Z, turned over where it rises toward the surface.
     pub z_m: Vec<Vec<f32>>,
 }
 

@@ -450,7 +450,11 @@ impl<'a> Pickup<'a> {
             mean_freq_shift_hz: mean_hz,
         }));
         let frame = rt.scan()?.frame()?;
-        let z_m = rt.scan()?.grab(self.signals.z, true)?;
+        let mut z_m = rt.scan()?.grab(self.signals.z, true)?;
+        // Heights, whichever way Z counts.
+        if rt.controller().toward() == TowardSurface::Increasing {
+            z_m.iter_mut().flatten().for_each(|z| *z = -*z);
+        }
         rt.emit(Event::typed(&ImageEvent {
             check,
             width_m: frame.width_m.into(),
