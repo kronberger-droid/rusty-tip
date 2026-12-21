@@ -1346,6 +1346,46 @@
       }
     },
     {
+      "kind": "pickup/image",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The topography of a finished scan, for whoever watches the run.",
+        "properties": {
+          "check": {
+            "description": "Whether this is the scan after a dip, and not one to find bands on.",
+            "type": "boolean"
+          },
+          "height_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "width_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "z_m": {
+            "description": "Heights of the trace in metres, line by line from the top of the\nimage: Z, turned over where it rises toward the surface.",
+            "items": {
+              "items": {
+                "format": "float",
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "check",
+          "width_m",
+          "height_m",
+          "z_m"
+        ],
+        "title": "ImageEvent",
+        "type": "object"
+      }
+    },
+    {
       "kind": "pickup/close_up",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1480,16 +1520,32 @@
             "type": "number"
           },
           "line": {
-            "description": "In the order scanned, from 0.",
+            "description": "In the order scanned, from 0: the scan runs up, so from the bottom\nof the frame.",
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          },
+          "of": {
+            "description": "How many lines the scan has.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "shift_hz": {
+            "description": "The line itself: the frequency shift in Hz, the mean of both\ndirections, from the left of the frame.",
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "type": "array"
           }
         },
         "required": [
           "line",
+          "of",
           "depth_m",
-          "bare_shift_hz"
+          "bare_shift_hz",
+          "shift_hz"
         ],
         "title": "LineEvent",
         "type": "object"

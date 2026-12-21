@@ -122,10 +122,7 @@ pub struct TipPrepTool {
     value: serde_json::Value,
     form: SchemaForm,
     message: Option<Note>,
-    /// The Z presets in the connection's preset file, by name, and which
-    /// file at which modification time they were read from.
-    z_presets: Vec<Preset>,
-    presets_read: Option<(PathBuf, Option<std::time::SystemTime>)>,
+    z_preset: ZPresetPick,
     /// Shared with every job this tool starts; live while one runs.
     reload: ConfigReload,
     /// What the last press of the Run panel's reload button came to.
@@ -141,8 +138,7 @@ impl Default for TipPrepTool {
             value: serde_json::to_value(AppConfig::default()).unwrap_or(serde_json::Value::Null),
             form: SchemaForm::new(schema),
             message: None,
-            z_presets: Vec::new(),
-            presets_read: None,
+            z_preset: ZPresetPick::default(),
             reload: ConfigReload::new(),
             reload_note: None,
         }
@@ -278,10 +274,20 @@ fn last_reload(view: &RunView) -> Option<ConfigReloadedEvent> {
         .and_then(|(_, data)| ConfigReloadedEvent::deserialize(data).ok())
 }
 
-impl TipPrepTool {
-    /// The Z presets in the connection's preset file, re-read whenever the
-    /// file changes, so one saved on the Controllers page shows up here.
-    fn refresh_z_presets(&mut self, connection: &Result<ConnectionSettings, String>) {
+/// `tip_prep.z_controller_preset` as a pick of the Z presets in the
+/// connection's preset file, for every tool whose job prepares a tip.
+#[derive(Default)]
+pub(super) struct ZPresetPick {
+    /// The presets by name, and which file at which modification time they
+    /// were read from.
+    z_presets: Vec<Preset>,
+    presets_read: Option<(PathBuf, Option<std::time::SystemTime>)>,
+}
+
+impl ZPresetPick {
+    /// Re-read the file whenever it changes, so a preset saved on the
+    /// Controllers page shows up here.
+    fn refresh(&mut self, connection: &Result<ConnectionSettings, String>) {
         let path = match connection {
             Ok(s) => s.presets_file.clone(),
             Err(_) => PathBuf::from(rusty_tip::config::DEFAULT_PRESETS_FILE),
@@ -302,16 +308,17 @@ impl TipPrepTool {
         self.presets_read = Some((path, modified));
     }
 
-    /// `tip_prep.z_controller_preset` as a pick of the file's Z presets,
-    /// one row of the featured grid. Returns whether it changed.
-    fn render_z_preset(
+    /// The pick as one row of a grid, in the config `value`. Returns whether
+    /// it changed.
+    pub(super) fn row(
         &mut self,
         ui: &mut egui::Ui,
+        value: &mut serde_json::Value,
         connection: &Result<ConnectionSettings, String>,
         enabled: bool,
     ) -> bool {
-        self.refresh_z_presets(connection);
-        let current = self.value["tip_prep"]["z_controller_preset"]
+        self.refresh(connection);
+        let current = value["tip_prep"]["z_controller_preset"]
             .as_str()
             .map(str::to_string);
         let mut picked = current.clone();
@@ -341,7 +348,7 @@ impl TipPrepTool {
         if picked == current {
             return false;
         }
-        if let Some(tip_prep) = self.value["tip_prep"].as_object_mut() {
+        if let Some(tip_prep) = value["tip_prep"].as_object_mut() {
             match picked {
                 Some(name) => tip_prep.insert("z_controller_preset".into(), name.into()),
                 None => tip_prep.remove("z_controller_preset"),
@@ -441,7 +448,7 @@ impl Tool for TipPrepTool {
                                 self.form
                                     .render_path_enabled(ui, &mut self.value, path, enabled);
                         }
-                        changed |= self.render_z_preset(ui, &cx.connection, !live);
+                        changed |= (self.z_preset).row(ui, &mut self.value, &cx.connection, !live);
                     });
             });
             section(
@@ -649,7 +656,7 @@ impl Tool for TipPrepTool {
 }
 
 /// The connection tables of a config, as the Connection page holds them.
-fn connection_of(config: &AppConfig) -> ConnectionSettings {
+pub(super) fn connection_of(config: &AppConfig) -> ConnectionSettings {
     ConnectionSettings {
         backend: NanonisBackend::from_config(config),
         log_dir: config
@@ -662,7 +669,7 @@ fn connection_of(config: &AppConfig) -> ConnectionSettings {
 }
 
 /// Put the Connection page's settings into a config's connection tables.
-fn set_connection(config: &mut AppConfig, s: &ConnectionSettings) {
+pub(super) fn set_connection(config: &mut AppConfig, s: &ConnectionSettings) {
     s.backend.write_into(config);
     match &s.log_dir {
         Some(dir) => {
@@ -1031,7 +1038,8 @@ mod tests {
                 is_sharp: false,
             })
         };
-        for event in [
+        let start = std::time::SystemTime::now();
+        let events = [
             read(-1.0, true), // initial
             read(-9.0, false),
             read(-3.0, true),
@@ -1045,9 +1053,16 @@ mod tests {
             read(-2.5, true), // the site the max pulse moved on to
             read(-2.4, true),
             cycle(3, -2.4),
-        ] {
+        ];
+        for (at, mut event) in events.into_iter().enumerate() {
+            // Made at once, so their own times are as good as equal.
+            use rusty_tip::event::Event;
+            if let Event::DataCollected { timestamp, .. } | Event::Custom { timestamp, .. } =
+                &mut event
+            {
+                *timestamp = start + std::time::Duration::from_millis(2 * at as u64);
+            }
             view.apply_event(event);
-            std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let run = by_cycle(&view);
         let values: Vec<f64> = run.other_reads.iter().map(|p| p[1]).collect();

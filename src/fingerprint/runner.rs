@@ -195,9 +195,9 @@ fn scan(
     held_m: f64,
 ) -> Result<Taken, SpmError> {
     let mut reader = LineReader::new(rt.controller(), channels)?;
-    let (pixel_m, line_m) = {
+    let (pixel_m, line_m, of) = {
         let context = reader.context();
-        (context.pixel_m, context.line_spacing_m)
+        (context.pixel_m, context.line_spacing_m, context.lines)
     };
     let mut check = StopCheck::new(config.stop, pixel_m, line_m)?;
     let period = (config.stop.along_row_m / line_m).round() as usize;
@@ -262,15 +262,18 @@ fn scan(
                 .chain(&shift_hz[shift_hz.len() - edge..]);
             let bare_shift_hz = mean(ends.copied());
 
+            let pixels: Vec<f32> = shift_hz.iter().map(|hz| *hz as f32).collect();
             let stop = check.push(shift_hz, z_m)?;
             let contrast = check.contrast();
             let in_sight = contrast.is_some() && check.sees_band();
             alike.extend(contrast.map(|c| c.correlation));
             rt.emit(Event::typed(&LineEvent {
                 line: line.index,
+                of,
                 depth_m: taken.depth_m,
                 bare_shift_hz,
                 correlation: contrast.map(|c| c.correlation),
+                shift_hz: pixels,
             }));
             match stop {
                 Some(Stop::Repulsion { .. }) => taken.end = FingerprintEnd::Repulsion,

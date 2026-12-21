@@ -5,14 +5,15 @@
 //! run view while its job runs. The session never sees a tool and a tool
 //! never sees a thread.
 //!
-//! Tip prep draws its setup from its config's JSON Schema
-//! ([`crate::form`]); drift draws a small form by hand, since it greys
+//! Tip prep and the O tip job draw their setup from their config's JSON
+//! Schema ([`crate::form`]); drift draws a small form by hand, since it greys
 //! fields out by operation, and the schema form's `x-enabled-by` gates
 //! only on a sibling boolean. A tool that needs no connection (the
 //! handoff's `plan`) is not catered for yet.
 
 pub mod controllers;
 pub mod drift;
+pub mod o_tip;
 pub mod operating_points;
 pub mod tip_prep;
 
@@ -108,6 +109,7 @@ pub fn save_toml<T: Serialize>(path: &mut String, value: &T) -> Result<(), Strin
 pub fn all() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(tip_prep::TipPrepTool::default()),
+        Box::new(o_tip::OTipTool::default()),
         Box::new(drift::DriftTool::default()),
         Box::new(controllers::ControllersTool::default()),
     ]

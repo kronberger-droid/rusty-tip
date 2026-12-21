@@ -55,6 +55,22 @@ impl LogEvent for ScanEvent {
     const KIND: &'static str = "pickup/scan";
 }
 
+/// The topography of a finished scan, for whoever watches the run.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct ImageEvent {
+    /// Whether this is the scan after a dip, and not one to find bands on.
+    pub check: bool,
+    pub width_m: f64,
+    pub height_m: f64,
+    /// Heights of the trace in metres, line by line from the top of the
+    /// image: Z, turned over where it rises toward the surface.
+    pub z_m: Vec<Vec<f32>>,
+}
+
+impl LogEvent for ImageEvent {
+    const KIND: &'static str = "pickup/image";
+}
+
 /// Where the close-up of the tip belongs, which is where its fingerprint is
 /// taken if one is: on a band of the check scan, clear of the dips. Missing
 /// when there is no room for it.
@@ -92,6 +108,7 @@ pub fn log_schema() -> ToolSchema {
         .with::<StateEvent>()
         .with::<DipEvent>()
         .with::<ScanEvent>()
+        .with::<ImageEvent>()
         .with::<CloseUpEvent>()
         .with::<EndEvent>()
         .including(crate::fingerprint::log_schema())
