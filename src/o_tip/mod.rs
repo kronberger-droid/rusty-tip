@@ -2,7 +2,9 @@
 //! until the tip is sharp, then the [pickup](crate::pickup), and back to tip
 //! prep for as long as the pickup says the tip needs it.
 //!
-//! [`OTipJob`] makes one tip and ends. A tip that passes is one the dip
+//! [`OTipJob`] makes one tip and ends, or `o_tip.tips` of them one after the
+//! other: a finished tip has its fingerprint in the log, and the pulse of the
+//! next tip prep takes it away. The last one stays. A tip that passes is one the dip
 //! changed and that still scans well. Whether it carries an O atom is told
 //! by its [fingerprint](crate::fingerprint), if the pickup is set to take
 //! one: a tip the oxygen never repelled goes on to the next pickup as it is,
@@ -19,10 +21,14 @@ use serde::{Deserialize, Serialize};
 use crate::analyzer::cuox_mask::CuoxMaskFinder;
 use crate::analyzer::rows::RowFinder;
 use crate::config::AppConfig;
-use crate::experiment_log::ToolSchema;
+use crate::event::{Event, EventBus, EventEmitter};
+use crate::experiment_log::{LogEvent, ToolSchema};
+use crate::fingerprint::FingerprintEnd;
+use crate::guarded::GuardedController;
 use crate::pickup::{Pickup, PickupConfig, PickupEnd, PickupSignals};
 use crate::routine::{Outcome, run_routine};
 use crate::session::{Job, JobCx};
+use crate::shutdown::ShutdownFlag;
 use crate::spm_error::SpmError;
 use crate::tip_prep::TipPrep;
 
@@ -37,11 +43,14 @@ pub struct OTipConfig {
     pub o_tip: RoundsConfig,
 }
 
-/// When to give up.
+/// How many tips, and when to give up.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoundsConfig {
-    /// Rounds of tip prep and pickup for one tip.
+    /// Tips to make, one after the other. Every one but the last is pulsed
+    /// away for the next, once its fingerprint is in the log.
+    pub tips: usize,
+    /// Rounds of tip prep and pickup for each tip.
     pub max_rounds: usize,
     /// Time limit for the whole job, over those of tip prep and the pickup.
     /// Unset, there is none.
@@ -52,6 +61,7 @@ pub struct RoundsConfig {
 impl Default for RoundsConfig {
     fn default() -> Self {
         Self {
+            tips: 1,
             max_rounds: 10,
             max_duration_secs: None,
         }
@@ -69,8 +79,8 @@ impl OTipConfig {
     pub fn validate(&self) -> Result<(), String> {
         self.app.validate().map_err(|e| e.to_string())?;
         self.pickup.validate()?;
-        if self.o_tip.max_rounds == 0 {
-            return Err("o_tip.max_rounds has to be 1 or more".into());
+        if self.o_tip.max_rounds == 0 || self.o_tip.tips == 0 {
+            return Err("o_tip.max_rounds and o_tip.tips have to be 1 or more".into());
         }
         Ok(())
     }
@@ -79,15 +89,37 @@ impl OTipConfig {
 /// Everything the job's log can contain beyond the built-in events.
 pub fn log_schema() -> ToolSchema {
     ToolSchema::new("o_tip")
+        .with::<TipEvent>()
         .including(crate::tip_prep::log_schema())
         .including(crate::pickup::log_schema())
 }
 
-/// Makes one tip, see the [module docs](self).
+/// One tip of the job, when the job is done with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TipEvent {
+    /// Which one, counted from 1.
+    pub tip: usize,
+    /// How its last pickup ended: `passed` or `unverified`. Missing for a
+    /// tip that ran out of rounds.
+    pub end: Option<PickupEnd>,
+    /// Rounds of tip prep and pickup it took.
+    pub rounds: usize,
+    /// How its last fingerprint ended, if one was taken.
+    pub fingerprint: Option<FingerprintEnd>,
+    /// How far past the height the loop held the tip was then.
+    pub depth_m: Option<f64>,
+}
+
+impl LogEvent for TipEvent {
+    const KIND: &'static str = "o_tip/tip";
+}
+
+/// Makes tips, see the [module docs](self).
 pub struct OTipJob {
     config: OTipConfig,
     finder: Box<dyn RowFinder>,
     end: Option<PickupEnd>,
+    made: Vec<TipEvent>,
 }
 
 impl OTipJob {
@@ -96,6 +128,7 @@ impl OTipJob {
             config,
             finder: Box::new(CuoxMaskFinder::default()),
             end: None,
+            made: Vec::new(),
         }
     }
 
@@ -103,6 +136,12 @@ impl OTipJob {
     /// that completed has a tip that passed, or one left unverified.
     pub fn end(&self) -> Option<PickupEnd> {
         self.end
+    }
+
+    /// The tips of the latest run in order, also those that ran out of
+    /// rounds.
+    pub fn made(&self) -> &[TipEvent] {
+        &self.made
     }
 
     /// Find the bands with this one.
@@ -125,11 +164,13 @@ impl Job for OTipJob {
         serde_json::to_value(&self.config).unwrap_or(serde_json::Value::Null)
     }
 
-    /// Tip prep and pickup in turn, until a tip passes or it makes no sense
-    /// to go on. Leaves the tip withdrawn.
+    /// Tip after tip, each by tip prep and pickup in turn until it is
+    /// finished or it makes no sense to go on. Leaves the tip withdrawn, and
+    /// the last one as it is.
     fn run(&mut self, cx: JobCx<'_>) -> Result<Outcome, SpmError> {
         self.config.validate().map_err(SpmError::Workflow)?;
         self.end = None;
+        self.made.clear();
         let OTipConfig { app, pickup, o_tip } = &self.config;
         let shutdown = match o_tip.max_duration_secs {
             Some(secs) => cx.shutdown.with_deadline(Duration::from_secs(secs)),
@@ -140,37 +181,113 @@ impl Job for OTipJob {
         // Tip prep can take hours, and the pickup would be refused after it.
         pickup.check_limits(cx.controller)?;
 
-        // Tip prep may still take such a tip for sharp, and would send it
-        // back as it is.
-        let mut pulse_first = false;
+        // Tips that ran out of rounds, one after the other.
+        let mut missed = 0;
+        // Whether a pickup of this job has left its marks where the tip is.
+        let mut dipped_here = false;
+        for tip in 1..=o_tip.tips {
+            let mut one = OneTip {
+                app,
+                signals,
+                max_rounds: o_tip.max_rounds,
+                // The tip before this one is finished, and tip prep may take
+                // it for sharp: a pulse makes room for the next.
+                pulse_first: tip > 1,
+                dipped_here: &mut dipped_here,
+            };
+            let (made, rounds) = one.make(&mut pickup, cx.controller, cx.events, &shutdown)?;
+            self.end = pickup.end();
+            let end = match made {
+                Made::Finished(end) => Some(end),
+                Made::OutOfRounds => None,
+                Made::Over(outcome) => return Ok(outcome),
+            };
+            let event = TipEvent {
+                tip,
+                end,
+                rounds,
+                fingerprint: end.and(pickup.fingerprint()).map(|taken| taken.end),
+                depth_m: end.and(pickup.fingerprint()).map(|taken| taken.depth_m),
+            };
+            cx.events.emit(Event::typed(&event));
+            log::info!("Tip {tip} of {}: {event:?}", o_tip.tips);
+            self.made.push(event);
+
+            missed = if end.is_some() { 0 } else { missed + 1 };
+            if missed == MISSES_IN_A_ROW || (end.is_none() && tip == o_tip.tips) {
+                return Ok(Outcome::NotReached("no tip passed in the rounds it had"));
+            }
+        }
+        Ok(Outcome::Completed)
+    }
+}
+
+/// Tips in a row that may run out of rounds before the job gives up: more
+/// rounds would not help then.
+const MISSES_IN_A_ROW: usize = 2;
+
+/// How the making of one tip went.
+enum Made {
+    /// A tip to keep, see [`PickupEnd::finished`].
+    Finished(PickupEnd),
+    /// No round ended with one.
+    OutOfRounds,
+    /// Nothing more to do in this job.
+    Over(Outcome),
+}
+
+/// The rounds of one tip.
+struct OneTip<'a> {
+    app: &'a AppConfig,
+    signals: PickupSignals,
+    max_rounds: usize,
+    pulse_first: bool,
+    dipped_here: &'a mut bool,
+}
+
+impl OneTip<'_> {
+    /// Tip prep and pickup in turn, and how many rounds it took.
+    fn make(
+        &mut self,
+        pickup: &mut Pickup<'_>,
+        controller: &mut GuardedController,
+        events: &EventBus,
+        shutdown: &ShutdownFlag,
+    ) -> Result<(Made, usize), SpmError> {
+        let signals = self.signals;
         // A metal tip its fingerprint found clean dips again as it is.
         let mut sharp_already = false;
-        for round in 1..=o_tip.max_rounds {
+        for round in 1..=self.max_rounds {
             if !sharp_already {
                 log::info!("Round {round}: tip prep");
-                let mut prep =
-                    TipPrep::new(app, signals.freq_shift, signals.current).pulse_first(pulse_first);
-                match run_routine(cx.controller, cx.events, &shutdown, &mut prep)? {
+                // Tip prep may still take such a tip for sharp, and would
+                // send it back as it is.
+                let mut prep = TipPrep::new(self.app, signals.freq_shift, signals.current)
+                    .pulse_first(self.pulse_first);
+                match run_routine(controller, events, shutdown, &mut prep)? {
                     Outcome::Completed => {}
-                    gave_up => return Ok(gave_up),
+                    gave_up => return Ok((Made::Over(gave_up), round)),
                 }
             }
 
             log::info!("Round {round}: pickup");
-            // Not into the marks of its own dips.
-            pickup.start_in_a_new_area(sharp_already);
-            let outcome = run_routine(cx.controller, cx.events, &shutdown, &mut pickup)?;
-            self.end = pickup.end();
-            // Without an end it was stopped, or out of time.
-            match self.end {
+            // Not into the marks of the dips before: tip prep may have left
+            // the tip where it was.
+            pickup.start_in_a_new_area(*self.dipped_here);
+            *self.dipped_here = true;
+            let outcome = run_routine(controller, events, shutdown, pickup)?;
+            match pickup.end() {
+                Some(end) if end.finished() => return Ok((Made::Finished(end), round)),
                 Some(end) if end.needs_tip_prep() => {
-                    pulse_first = end.needs_pulse();
+                    self.pulse_first = end.needs_pulse();
                     sharp_already = false;
                 }
                 Some(end) if end.dips_again() => sharp_already = true,
-                _ => return Ok(outcome),
+                // Without an end it was stopped, or out of time. Without
+                // bands it is the sample that has to change.
+                _ => return Ok((Made::Over(outcome), round)),
             }
         }
-        Ok(Outcome::NotReached("no tip passed in the rounds it had"))
+        Ok((Made::OutOfRounds, self.max_rounds))
     }
 }

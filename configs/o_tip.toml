@@ -31,7 +31,13 @@ limits_file = "./configs/limits/o_tip.toml"
 z_toward_surface = "decreasing"
 
 [o_tip]
-# Rounds of tip preparation and pickup before giving up
+# Tips to make, one after the other. A finished tip has its fingerprint in the
+# log, and the first pulse of the next tip preparation takes it away. The last
+# one stays. Every pickup after the first starts in a new area, by area_steps.
+tips = 1
+
+# Rounds of tip preparation and pickup for each tip before giving up on it.
+# Two tips in a row that run out of rounds end the job.
 max_rounds = 10
 
 # Time limit for the whole job in seconds (unlimited if not set)

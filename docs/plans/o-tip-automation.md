@@ -84,7 +84,8 @@ When only a sharp tip is missing, the job joining the routines runs tip preparat
 **Two routines.**
 Tip preparation and pickup stay separate, and a job joins them.
 Built: `o-tip` makes one tip and ends, in `src/o_tip/`.
-Later a loop goes around it: a tip that passed gets its close-up, is made blunt again, and the next one starts.
+Built: with `o_tip.tips` above 1 a loop goes around it. A finished tip has its fingerprint in the log, the first pulse of the next tip preparation takes it away, and the next one starts in a new area. The last tip stays.
+The areas all lie one way, by `pickup.area_steps`, so many tips walk far: open.
 
 ## Order
 
