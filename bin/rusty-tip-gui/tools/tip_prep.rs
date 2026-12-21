@@ -649,7 +649,7 @@ impl Tool for TipPrepTool {
 }
 
 /// The connection tables of a config, as the Connection page holds them.
-fn connection_of(config: &AppConfig) -> ConnectionSettings {
+pub(super) fn connection_of(config: &AppConfig) -> ConnectionSettings {
     ConnectionSettings {
         backend: NanonisBackend::from_config(config),
         log_dir: config
@@ -662,7 +662,7 @@ fn connection_of(config: &AppConfig) -> ConnectionSettings {
 }
 
 /// Put the Connection page's settings into a config's connection tables.
-fn set_connection(config: &mut AppConfig, s: &ConnectionSettings) {
+pub(super) fn set_connection(config: &mut AppConfig, s: &ConnectionSettings) {
     s.backend.write_into(config);
     match &s.log_dir {
         Some(dir) => {
@@ -763,7 +763,7 @@ fn by_cycle(view: &RunView) -> ByCycle {
 /// Height of each tip-prep plot: half the window's height after the status
 /// box, the headers and the log sections, so the two plots fill the tab,
 /// but never less than a readable minimum.
-fn plot_height(ui: &egui::Ui) -> f32 {
+pub(super) fn plot_height(ui: &egui::Ui) -> f32 {
     const RESERVED: f32 = 360.0;
     ((ui.ctx().content_rect().height() - RESERVED) / 2.0).clamp(180.0, 420.0)
 }
@@ -775,7 +775,7 @@ const PLOT_NAVIGATION: &str = "Drag to pan, scroll to zoom, right-drag a box to 
 /// How a series is marked, for the key beside a plot's title. Painted,
 /// since the UI font has no circle or diamond glyphs.
 #[derive(Clone, Copy)]
-enum Mark {
+pub(super) enum Mark {
     Dot,
     Ring,
     Bar,
@@ -799,7 +799,12 @@ fn pulse_bars(name: &str, pulses: &[[f64; 2]], width: f64, color: egui::Color32)
 /// A plot's title, with its key beside it and what it shows and how to
 /// navigate it on hover. The key sits here rather than on the plot, where
 /// it covered the first cycles.
-fn plot_header(ui: &mut egui::Ui, title: &str, key: &[(Mark, &str, egui::Color32)], about: &str) {
+pub(super) fn plot_header(
+    ui: &mut egui::Ui,
+    title: &str,
+    key: &[(Mark, &str, egui::Color32)],
+    about: &str,
+) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(title).heading().size(17.0))
