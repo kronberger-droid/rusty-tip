@@ -526,7 +526,7 @@ fn a_batch_read_caps_only_the_signals_it_has_to_poll() {
 #[test]
 fn the_mock_backend_connects_on_its_own() {
     let mut session = Session::new(None);
-    session.connect(&Backend::Mock).unwrap();
+    session.connect(&Backend::mock()).unwrap();
     assert_eq!(session.state(), ConnState::Connected);
     let facts = session.facts().unwrap();
     assert!(facts.signals.iter().any(|s| s.name == "freq shift"));

@@ -94,7 +94,7 @@ freq_shift_bounds = [-5.0, 0.0]
 scan_bias_v = 0.0
 pixel_m = 0.02e-9
 # Speed along the lines (in m/s), the one set in Nanonis if not given. The
-# frame has 415 lines.
+# frame has 420 lines.
 # scan_speed_m_s = 10e-9
 step_m = 20e-12
 # The nearest the tip goes. max_dip_m of the limits file has to allow it.

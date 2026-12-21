@@ -111,6 +111,14 @@ impl Event {
 
     /// A declared custom event. The kind and the data's shape come from the
     /// type, so what is written is what the schema says.
+    /// This event as an `E`, if it is one.
+    pub fn read<E: LogEvent + serde::de::DeserializeOwned>(&self) -> Option<E> {
+        match self {
+            Event::Custom { kind, data, .. } if kind == E::KIND => E::deserialize(data).ok(),
+            _ => None,
+        }
+    }
+
     pub fn typed<E: LogEvent>(event: &E) -> Self {
         Event::Custom {
             kind: E::KIND.into(),

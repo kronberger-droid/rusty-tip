@@ -20,14 +20,15 @@ mod runner;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::analyzer::fingerprint::StopConfig;
+use crate::analyzer::fingerprint::{SIGHT_PERIODS, StopConfig};
 use crate::experiment_log::{LogEvent, ToolSchema};
 
+pub(crate) use runner::check_limits;
 pub use runner::{Fingerprint, Taken, take};
 
 /// Periods along the rows a [`StopCheck`](crate::analyzer::fingerprint::StopCheck)
 /// needs before it sees the band, and to believe that the oxygen repels.
-const WARM_UP_PERIODS: usize = 4;
+const WARM_UP_PERIODS: usize = SIGHT_PERIODS;
 const STOP_PERIODS: usize = 3;
 
 /// Units are SI. Depths count from the height the Z loop holds, positive
@@ -41,8 +42,8 @@ pub struct FingerprintConfig {
     pub bias_v: f64,
     #[schemars(extend("x-unit" = "A"))]
     pub z_setpoint_a: f64,
-    /// Bias while the loop is off, near zero unless told otherwise. Unset,
-    /// the one the loop had. The tip comes several hundred pm nearer than the
+    /// Bias while the loop is off, 0 V unless told otherwise. `None` keeps
+    /// the one the loop had, which a config file cannot ask for. The tip comes several hundred pm nearer than the
     /// loop held it, where a bias made for tunnelling draws a current the
     /// preamplifier cannot take. Best would be the bias the least current
     /// flows at on this surface, which nothing finds yet.

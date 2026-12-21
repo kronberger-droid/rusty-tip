@@ -9,8 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - **When to stop a fingerprint:** `analyzer::fingerprint::StopCheck` judges the lines of a close-up as they are scanned.
+  `cargo run --example fingerprint-replay -- scan.sxm` shows where a saved one would have stopped.
   It stops when the oxygen repels the tip, seen by the profiles across the rows on the oxygen and on the copper lines turning against each other, or when the frequency shift on the bare Cu jumps at a constant height, since then the tip has changed.
-  Nothing takes a fingerprint yet; `cargo run --example fingerprint-replay -- scan.sxm` shows where a saved one would have stopped.
   The tip may step nearer between lines: every height it rests at gets an offset of its own when the lines are sorted into oxygen and copper.
 - **Taking a fingerprint:** `fingerprint::take` scans a close-up of a band with the Z loop off and steps the tip nearer after every period along the rows, until a `StopCheck` ends it, the tip is as near as `max_approach_m` allows, no band shows, or the tip touches.
   It never steps nearer while it cannot see the band, and however it ends the tip goes back to the height the loop held before the loop closes.
@@ -22,24 +22,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   New ends: `not_oxygen` for a metal tip, `unverified` when no fingerprint could be taken or it stayed undecided, `unstable` for a tip that changed in each of `max_fingerprints` fingerprints, every one after a new check scan.
   The `o-tip` job sends a metal tip to the next pickup as it is, in a new area and without tip preparation, counted as a round; an unverified tip ends it as finished, and `o-tip` says so in its last line.
   One end of every band long enough is kept free of dips for the close-up.
+  `configs/o_tip.toml` takes fingerprints, with `close_up_height_m` at 8.4 nm.
+  The log has every line with its depth (`fingerprint/line`) and the end (`fingerprint/end`).
+  `max_dip_m` of the limits file bounds the approach, as it does a dip.
+  Tested on the mock only.
+- **Simulated runs of the `o-tip` job.**
+  The session's mock has a partially oxidized Cu(110) surface now, with a tip that dips change by `DipRules::default()`, so the job runs on it from the workbench and from `o-tip --mock`, with the finder and the limits a real run has.
+  **Breaking (library):** `Backend::Mock` carries a `MockBackend`: the safety settings, so the limits file and the Z direction hold for the mock too, how long a scan line takes, and the tip model.
+  `RealisticParams::eager()` and `o-tip --mock --sharp-soon` give a tip that is sharp after a few pulses; the default still takes hundreds, as the conditioning run it is read off.
+  On the workbench's Connection page the mock has the tip choice and the contact check, Z direction and limits file, which were hidden for it.
+  `Backend::mock()` is the mock as tests want it.
+  A frame read before the mock's first scan is the stand-in it was, a tilt with the retrace 1 pm above the trace; from the first scan on it is what was scanned.
+  With the shipped timings a run of one tip takes about eight minutes, most of it the stability check of tip preparation.
 - **The workbench has an O tip tool.**
   Its setup has what an operator sets for a run: one tip or tip after tip, the rounds, biases and setpoints, the Z preset, scan size and dip depths, and the fingerprint; the rest of the `o-tip` config is folded away below, and the whole of it is loaded from and saved to the same file.
   Its run tab shows two scans side by side, the topography of the latest scan (after a dip, the one the tip is checked on) and the fingerprint as its lines come in, says which tip the job is at and what it is doing, and lists every finished tip with how it ended.
-  Seen on the replay of a simulated run only, not yet running against a controller.
+  Seen running on the mock, not yet against a controller.
 - The log of a pickup has the images now: `pickup/image` with the topography of every scan, and the pixels of every line of a fingerprint in `fingerprint/line`.
   A scan of 256 by 256 pixels is about 1 MB in the log and a fingerprint about 1.5 MB, both estimates; three simulated tips with scans of 32 by 32 pixels came to 8.7 MB.
 - **The `o-tip` job makes tip after tip:** `o_tip.tips` of them, one by default.
   A finished tip, passed or unverified, has its fingerprint in the log, and the first pulse of the next tip preparation takes it away; the last one stays, also when the job is stopped.
   `max_rounds` counts for each tip, `max_duration_secs` for the whole job, and two tips in a row that run out of rounds end it.
+  The job completes only if every tip asked for is finished: one that ran out of rounds makes it end as not reached, whatever the others did.
   The log has `o_tip/tip` for every tip, and `OTipJob::made` lists them.
 - Every pickup of the job after its first starts in a new area. Before, a second round dipped into the marks of the first unless tip preparation had moved the tip sideways.
 - **The pickup dips at as many spots as the bands of an area have room for**, not at three: every spot has a circle around its dips and their marks, and no two circles overlap, also on two bands that lie close.
   `pickup.max_spots` is unset by default and caps them if set.
   A band of 20 nm has room for four, or two beside a close-up.
-  `configs/o_tip.toml` takes fingerprints, with `close_up_height_m` at 8.4 nm.
-  The log has every line with its depth (`fingerprint/line`) and the end (`fingerprint/end`).
-  `max_dip_m` of the limits file bounds the approach, as it does a dip.
-  Tested on the mock only.
 - `Rt::z()` can switch the Z loop (`feedback`), read the height (`position`) and place the tip with the loop off (`move_to`).
 - **The mock can be scanned with the Z loop off.**
   The tip then keeps its height, `set_z_position` moves it between two lines, and the frequency shift carries the image: a band, and rows that grow as the tip comes nearer.
@@ -47,7 +56,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `MockObservations::scanned_depths_m` records how near the tip was on every line.
   The sizes are made up after one recorded fingerprint.
 - The pickup logs where a close-up of the tip belongs (`pickup/close_up`): a frame laid onto a band of the check scan, with its lines across the rows, as wide as the band and `close_up_margin_m` to either side, and clear of the dips.
-  The close-up itself is not taken yet.
 - **Breaking (library):** `analyzer::rows::Band` has a `width`, which every `RowFinder` has to give.
 - **`o-tip`, a new binary: one tip, unattended.**
   It runs tip prep until the tip is sharp and then the pickup, and goes back to tip prep whenever the pickup says the tip needs it.
@@ -149,6 +157,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **The mock's Z loop lands when it is closed far from the surface.**
+  Up there its current was exactly zero, a log loop fell back to the difference to its setpoint, picoamperes, and stood still: with the landing gate of `configs/o_tip.toml`, the second landing of every calibrated approach on the session's mock waited out the 30 s of `landing_timeout_ms`.
+  The loop's input counts as a millionth of the setpoint at least, the noise a real one reads.
 - **Nanonis: a scan speed is put back as it was.**
   "Keep constant" is numbered one higher for setting than for reading, and the value read was sent back as it is, so a "time per line" became "linear speed" and a "linear speed" was not restored at all.
   This hit the stability sweep, the pickup and saved operating points.
