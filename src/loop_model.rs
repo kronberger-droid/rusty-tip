@@ -97,6 +97,10 @@ pub struct ZLoop {
     integral: f64,
 }
 
+/// The least a loop's input reads, as a part of its setpoint: the noise of
+/// a preamplifier, far below any setpoint.
+const INPUT_FLOOR: f64 = 1e-6;
+
 /// How finely the loop is integrated: a 50 kHz step, faster than any
 /// time constant it will be given.
 const SUBSTEP_S: f64 = 20e-6;
@@ -146,7 +150,18 @@ impl ZLoop {
     /// The error the PI terms act on, signed so that positive retracts.
     /// A log loop takes the log of the ratio to the setpoint, which needs
     /// both of the same sign; otherwise it falls back to the difference.
+    ///
+    /// Far from the surface the input falls to nothing, where a real one
+    /// still reads its noise: it counts as [`INPUT_FLOOR`] of the setpoint
+    /// at least, so a log loop closed up there comes down instead of
+    /// standing still on a difference of picoamperes.
     pub fn error(&self, input: f64) -> f64 {
+        let floor = INPUT_FLOOR * self.setpoint.abs();
+        let input = if input.abs() < floor {
+            floor.copysign(self.setpoint)
+        } else {
+            input
+        };
         let raw = match self.law {
             ZLaw::Log if input * self.setpoint > 0.0 => (input / self.setpoint).ln(),
             _ => input - self.setpoint,
@@ -242,6 +257,17 @@ mod tests {
             after.z_m < 1e-9 && after.z_m > 0.0,
             "moved in, stayed above the surface"
         );
+    }
+
+    /// 50 nm out, where a withdraw to Z home leaves the tip, the current is
+    /// zero to the last bit: the log of the ratio to the setpoint is gone.
+    #[test]
+    fn a_loop_closed_far_from_the_surface_comes_down() {
+        let mut lp = ZLoop::for_name("log Current", 50e-9);
+        assert_eq!(lp.sample().current_a, 0.0);
+        let settled = lp.settle(1e-3, 0.01, 0.005, 5.0);
+        assert!(settled.is_some(), "lands within five seconds");
+        assert!(((lp.sample().current_a - 50e-12) / 50e-12).abs() < 0.01);
     }
 
     #[test]
