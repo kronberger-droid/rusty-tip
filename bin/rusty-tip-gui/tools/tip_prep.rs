@@ -122,10 +122,7 @@ pub struct TipPrepTool {
     value: serde_json::Value,
     form: SchemaForm,
     message: Option<Note>,
-    /// The Z presets in the connection's preset file, by name, and which
-    /// file at which modification time they were read from.
-    z_presets: Vec<Preset>,
-    presets_read: Option<(PathBuf, Option<std::time::SystemTime>)>,
+    z_preset: ZPresetPick,
     /// Shared with every job this tool starts; live while one runs.
     reload: ConfigReload,
     /// What the last press of the Run panel's reload button came to.
@@ -141,8 +138,7 @@ impl Default for TipPrepTool {
             value: serde_json::to_value(AppConfig::default()).unwrap_or(serde_json::Value::Null),
             form: SchemaForm::new(schema),
             message: None,
-            z_presets: Vec::new(),
-            presets_read: None,
+            z_preset: ZPresetPick::default(),
             reload: ConfigReload::new(),
             reload_note: None,
         }
@@ -278,10 +274,20 @@ fn last_reload(view: &RunView) -> Option<ConfigReloadedEvent> {
         .and_then(|(_, data)| ConfigReloadedEvent::deserialize(data).ok())
 }
 
-impl TipPrepTool {
-    /// The Z presets in the connection's preset file, re-read whenever the
-    /// file changes, so one saved on the Controllers page shows up here.
-    fn refresh_z_presets(&mut self, connection: &Result<ConnectionSettings, String>) {
+/// `tip_prep.z_controller_preset` as a pick of the Z presets in the
+/// connection's preset file, for every tool whose job prepares a tip.
+#[derive(Default)]
+pub(super) struct ZPresetPick {
+    /// The presets by name, and which file at which modification time they
+    /// were read from.
+    z_presets: Vec<Preset>,
+    presets_read: Option<(PathBuf, Option<std::time::SystemTime>)>,
+}
+
+impl ZPresetPick {
+    /// Re-read the file whenever it changes, so a preset saved on the
+    /// Controllers page shows up here.
+    fn refresh(&mut self, connection: &Result<ConnectionSettings, String>) {
         let path = match connection {
             Ok(s) => s.presets_file.clone(),
             Err(_) => PathBuf::from(rusty_tip::config::DEFAULT_PRESETS_FILE),
@@ -302,16 +308,17 @@ impl TipPrepTool {
         self.presets_read = Some((path, modified));
     }
 
-    /// `tip_prep.z_controller_preset` as a pick of the file's Z presets,
-    /// one row of the featured grid. Returns whether it changed.
-    fn render_z_preset(
+    /// The pick as one row of a grid, in the config `value`. Returns whether
+    /// it changed.
+    pub(super) fn row(
         &mut self,
         ui: &mut egui::Ui,
+        value: &mut serde_json::Value,
         connection: &Result<ConnectionSettings, String>,
         enabled: bool,
     ) -> bool {
-        self.refresh_z_presets(connection);
-        let current = self.value["tip_prep"]["z_controller_preset"]
+        self.refresh(connection);
+        let current = value["tip_prep"]["z_controller_preset"]
             .as_str()
             .map(str::to_string);
         let mut picked = current.clone();
@@ -341,7 +348,7 @@ impl TipPrepTool {
         if picked == current {
             return false;
         }
-        if let Some(tip_prep) = self.value["tip_prep"].as_object_mut() {
+        if let Some(tip_prep) = value["tip_prep"].as_object_mut() {
             match picked {
                 Some(name) => tip_prep.insert("z_controller_preset".into(), name.into()),
                 None => tip_prep.remove("z_controller_preset"),
@@ -441,7 +448,7 @@ impl Tool for TipPrepTool {
                                 self.form
                                     .render_path_enabled(ui, &mut self.value, path, enabled);
                         }
-                        changed |= self.render_z_preset(ui, &cx.connection, !live);
+                        changed |= (self.z_preset).row(ui, &mut self.value, &cx.connection, !live);
                     });
             });
             section(
@@ -763,7 +770,7 @@ fn by_cycle(view: &RunView) -> ByCycle {
 /// Height of each tip-prep plot: half the window's height after the status
 /// box, the headers and the log sections, so the two plots fill the tab,
 /// but never less than a readable minimum.
-pub(super) fn plot_height(ui: &egui::Ui) -> f32 {
+fn plot_height(ui: &egui::Ui) -> f32 {
     const RESERVED: f32 = 360.0;
     ((ui.ctx().content_rect().height() - RESERVED) / 2.0).clamp(180.0, 420.0)
 }
@@ -775,7 +782,7 @@ const PLOT_NAVIGATION: &str = "Drag to pan, scroll to zoom, right-drag a box to 
 /// How a series is marked, for the key beside a plot's title. Painted,
 /// since the UI font has no circle or diamond glyphs.
 #[derive(Clone, Copy)]
-pub(super) enum Mark {
+enum Mark {
     Dot,
     Ring,
     Bar,
@@ -799,12 +806,7 @@ fn pulse_bars(name: &str, pulses: &[[f64; 2]], width: f64, color: egui::Color32)
 /// A plot's title, with its key beside it and what it shows and how to
 /// navigate it on hover. The key sits here rather than on the plot, where
 /// it covered the first cycles.
-pub(super) fn plot_header(
-    ui: &mut egui::Ui,
-    title: &str,
-    key: &[(Mark, &str, egui::Color32)],
-    about: &str,
-) {
+fn plot_header(ui: &mut egui::Ui, title: &str, key: &[(Mark, &str, egui::Color32)], about: &str) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(title).heading().size(17.0))

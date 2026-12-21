@@ -82,7 +82,8 @@ impl SchemaForm {
         let mut schema = &self.root;
         let mut node = value;
         let mut last = path;
-        for segment in path.split('.') {
+        let mut segments = path.split('.').peekable();
+        while let Some(segment) = segments.next() {
             let Some(prop) = schema.get("properties").and_then(|p| p.get(segment)) else {
                 ui.colored_label(ui.visuals().error_fg_color, format!("no field {path}"));
                 ui.end_row();
@@ -92,10 +93,20 @@ impl SchemaForm {
             if !is_shown(prop, object) {
                 return false;
             }
+            // On the way through an optional table: its fields are there
+            // while it is set, and a row does not set it.
+            schema = match classify(prop) {
+                Kind::Optional(Cow::Borrowed(table)) if segments.peek().is_some() => {
+                    if object.get(segment).is_none_or(Value::is_null) {
+                        return false;
+                    }
+                    table
+                }
+                _ => prop,
+            };
             node = object
                 .entry(segment.to_string())
                 .or_insert_with(|| default_for(prop));
-            schema = prop;
             last = segment;
         }
         if enabled {
@@ -822,6 +833,33 @@ mod tests {
             });
         });
         changed
+    }
+
+    /// A field of an optional table is a row while the table is set, and
+    /// none while it is not.
+    #[test]
+    fn a_path_reaches_into_an_optional_table_that_is_set() {
+        use rusty_tip::o_tip::OTipConfig;
+        let form =
+            SchemaForm::new(serde_json::to_value(schemars::schema_for!(OTipConfig)).unwrap());
+        let mut config = OTipConfig::default();
+        let path = ["pickup.fingerprint.max_approach_m"];
+        let mut unset = serde_json::to_value(&config).unwrap();
+        draw(&form, &mut unset, &path);
+        let table = unset.pointer("/pickup/fingerprint");
+        assert!(table.is_none_or(Value::is_null), "the table stays unset");
+
+        config.pickup.fingerprint = Some(Default::default());
+        let mut set = serde_json::to_value(&config).unwrap();
+        let ctx = egui::Context::default();
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                grid(ui, "featured", |ui| form.render_path(ui, &mut set, path[0]));
+            });
+        });
+        let text = format!("{:?}", out.shapes);
+        assert!(text.contains("Max approach"), "the row is drawn");
+        assert!(!text.contains("no field"));
     }
 
     /// A greyed-out field is drawn but cannot edit, even one whose value is
