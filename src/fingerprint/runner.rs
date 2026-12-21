@@ -10,7 +10,7 @@ use crate::action::scan::ScanDirectionParam;
 use crate::analyzer::fingerprint::{Stop, StopCheck};
 use crate::config::AppConfig;
 use crate::event::Event;
-use crate::guarded::ShiftJudge;
+use crate::guarded::{GuardedController, ShiftJudge};
 use crate::line_reader::{LineReader, ScanLine};
 use crate::machine_state::{Command, Requirement, TipCondition};
 use crate::pickup::{PickupSignals, on_sample};
@@ -32,10 +32,13 @@ pub struct Taken {
 }
 
 /// Whether the controller's limits allow what a fingerprint is set to do.
-pub(crate) fn check_limits(config: &FingerprintConfig, rt: &mut Rt) -> Result<(), SpmError> {
+pub(crate) fn check_limits(
+    config: &FingerprintConfig,
+    controller: &GuardedController,
+) -> Result<(), SpmError> {
     // The bias of the scan is asked for when it is set, with the loop off:
     // asked now, a loop on current would refuse one near zero.
-    rt.controller().within_limits(Command::Dip {
+    controller.within_limits(Command::Dip {
         depth_m: config.max_approach_m,
         peak_bias_v: config.scan_bias_v.unwrap_or(config.bias_v),
     })
@@ -50,7 +53,7 @@ pub fn take(
     frame: ScanFrame,
 ) -> Result<Taken, SpmError> {
     config.validate().map_err(SpmError::Workflow)?;
-    check_limits(config, rt)?;
+    check_limits(config, rt.controller())?;
     let size = |m: f32| (f64::from(m) / config.pixel_m).round() as i32;
     let (pixels, lines) = (size(frame.width_m), size(frame.height_m));
     let needed = config.frame_height_m();
@@ -64,9 +67,7 @@ pub fn take(
             f64::from(frame.height_m) * 1e9,
         )));
     }
-    let channels = [signals.freq_shift, signals.z].map(named);
-    let [shift, z] = channels;
-    let (shift, z) = (shift?, z?);
+    let (shift, z) = (named(signals.freq_shift)?, named(signals.z)?);
     let judge = ShiftJudge::read(rt.controller())?;
 
     // The operator's, put back afterwards.
@@ -200,7 +201,7 @@ fn scan(
         (context.pixel_m, context.line_spacing_m, context.lines)
     };
     let mut check = StopCheck::new(config.stop, pixel_m, line_m)?;
-    let period = (config.stop.along_row_m / line_m).round() as usize;
+    let period = check.period();
     // How much Z rises for a step toward the surface.
     let nearer = rt.controller().toward().nearer_by(1.0);
 
@@ -380,7 +381,7 @@ impl Routine for Fingerprint {
 
     fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError> {
         self.taken = None;
-        check_limits(&self.config, rt)?;
+        check_limits(&self.config, rt.controller())?;
         rt.bias()?.set(self.config.bias_v)?;
         rt.z()?.set_setpoint(self.config.z_setpoint_a)?;
         rt.z()?

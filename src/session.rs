@@ -199,10 +199,6 @@ pub struct MockBackend {
     pub tip: models::RealisticParams,
 }
 
-/// The frequency shifts the mock's tip model counts as a sharp tip, in Hz:
-/// the default `tip_prep.sharp_tip_bounds`.
-const MOCK_SHARP_HZ: (f64, f64) = (-2.0, 0.0);
-
 /// The layout and settings files a session loads on connect.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PresetFiles {
@@ -433,7 +429,10 @@ impl Session {
             Backend::Mock(backend) => {
                 // Before anything is built, as for Nanonis.
                 backend.safety.limits().map_err(SpmError::Workflow)?;
-                let scenario = SurfaceScenario::default().conditioned_by_pulses(MOCK_SHARP_HZ);
+                // What the mock's tip model counts as a sharp tip: what tip
+                // prep does unless it is told otherwise.
+                let [low, high] = crate::config::TipPrepConfig::default().sharp_tip_bounds;
+                let scenario = SurfaceScenario::default().conditioned_by_pulses((low, high));
                 let mut mock = MockController::builder()
                     .freq_shift_index(SignalIndex(2))
                     .freq_shift(models::realistic(backend.tip))

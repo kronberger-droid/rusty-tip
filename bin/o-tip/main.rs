@@ -12,7 +12,7 @@ use log::{error, info, warn};
 
 use rusty_tip::event::ConsoleLogger;
 use rusty_tip::mock_controller::models::RealisticParams;
-use rusty_tip::o_tip::{OTipConfig, OTipJob, TipEvent};
+use rusty_tip::o_tip::{OTipConfig, OTipJob, Tally, TipEvent};
 use rusty_tip::pickup::PickupEnd;
 use rusty_tip::routine::Outcome;
 use rusty_tip::session::{Backend, MockBackend, NanonisBackend, Session};
@@ -47,14 +47,12 @@ struct Args {
 fn main() -> ExitCode {
     match run(&Args::parse()) {
         Ok((outcome, made)) => {
-            let ended = |end| made.iter().filter(|tip| tip.end == end).count();
-            let passed = ended(Some(PickupEnd::Passed));
-            let unverified = ended(Some(PickupEnd::Unverified));
+            let tally = Tally::of(&made);
             info!(
-                "{passed} passed, {unverified} unverified, {} ran out of rounds",
-                ended(None)
+                "{} passed, {} unverified, {} ran out of rounds",
+                tally.passed, tally.unverified, tally.out_of_rounds
             );
-            if unverified > 0 {
+            if tally.unverified > 0 {
                 warn!("Unverified: {}", PickupEnd::Unverified.reason());
             }
             if outcome == Outcome::Completed {

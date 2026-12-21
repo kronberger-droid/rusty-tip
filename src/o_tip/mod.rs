@@ -111,6 +111,25 @@ pub struct TipEvent {
     pub depth_m: Option<f64>,
 }
 
+/// How the tips of a job came out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub passed: usize,
+    pub unverified: usize,
+    pub out_of_rounds: usize,
+}
+
+impl Tally {
+    pub fn of(made: &[TipEvent]) -> Self {
+        let ended = |end| made.iter().filter(|tip| tip.end == end).count();
+        Self {
+            passed: ended(Some(PickupEnd::Passed)),
+            unverified: ended(Some(PickupEnd::Unverified)),
+            out_of_rounds: ended(None),
+        }
+    }
+}
+
 impl LogEvent for TipEvent {
     const KIND: &'static str = "o_tip/tip";
 }
@@ -119,7 +138,6 @@ impl LogEvent for TipEvent {
 pub struct OTipJob {
     config: OTipConfig,
     finder: Box<dyn RowFinder>,
-    end: Option<PickupEnd>,
     made: Vec<TipEvent>,
 }
 
@@ -128,15 +146,8 @@ impl OTipJob {
         Self {
             config,
             finder: Box::new(CuoxMaskFinder::default()),
-            end: None,
             made: Vec::new(),
         }
-    }
-
-    /// How the pickup of the latest round ended, if it got that far. A job
-    /// that completed has a tip that passed, or one left unverified.
-    pub fn end(&self) -> Option<PickupEnd> {
-        self.end
     }
 
     /// The tips of the latest run in order, also those that ran out of
@@ -170,7 +181,6 @@ impl Job for OTipJob {
     /// the last one as it is.
     fn run(&mut self, cx: JobCx<'_>) -> Result<Outcome, SpmError> {
         self.config.validate().map_err(SpmError::Workflow)?;
-        self.end = None;
         self.made.clear();
         let OTipConfig { app, pickup, o_tip } = &self.config;
         let shutdown = match o_tip.max_duration_secs {
@@ -197,18 +207,18 @@ impl Job for OTipJob {
                 dipped_here: &mut dipped_here,
             };
             let (made, rounds) = one.make(&mut pickup, cx.controller, cx.events, &shutdown)?;
-            self.end = pickup.end();
             let end = match made {
                 Made::Finished(end) => Some(end),
                 Made::OutOfRounds => None,
                 Made::Over(outcome) => return Ok(outcome),
             };
+            let taken = end.and(pickup.fingerprint());
             let event = TipEvent {
                 tip,
                 end,
                 rounds,
-                fingerprint: end.and(pickup.fingerprint()).map(|taken| taken.end),
-                depth_m: end.and(pickup.fingerprint()).map(|taken| taken.depth_m),
+                fingerprint: taken.map(|taken| taken.end),
+                depth_m: taken.map(|taken| taken.depth_m),
             };
             cx.events.emit(Event::typed(&event));
             log::info!("Tip {tip} of {}: {event:?}", o_tip.tips);

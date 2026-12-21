@@ -20,14 +20,15 @@ mod runner;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::analyzer::fingerprint::StopConfig;
+use crate::analyzer::fingerprint::{SIGHT_PERIODS, StopConfig};
 use crate::experiment_log::{LogEvent, ToolSchema};
 
+pub(crate) use runner::check_limits;
 pub use runner::{Fingerprint, Taken, take};
 
 /// Periods along the rows a [`StopCheck`](crate::analyzer::fingerprint::StopCheck)
 /// needs before it sees the band, and to believe that the oxygen repels.
-const WARM_UP_PERIODS: usize = 4;
+const WARM_UP_PERIODS: usize = SIGHT_PERIODS;
 const STOP_PERIODS: usize = 3;
 
 /// Units are SI. Depths count from the height the Z loop holds, positive

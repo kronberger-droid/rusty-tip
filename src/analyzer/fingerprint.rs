@@ -106,6 +106,9 @@ const MOST_RESTS: usize = 5;
 /// copper, so one period alone is too noisy.
 const PERIODS: usize = 2;
 
+/// Periods along the rows a [`StopCheck`] needs before it sees the band.
+pub const SIGHT_PERIODS: usize = 4;
+
 /// Judges the lines of one fingerprint as they come. A new one for every scan.
 #[derive(Debug, Clone)]
 pub struct StopCheck {
@@ -121,6 +124,11 @@ pub struct StopCheck {
 }
 
 impl StopCheck {
+    /// Lines in one period along the rows.
+    pub fn period(&self) -> usize {
+        self.period
+    }
+
     /// `pixel_m` is the width of a pixel, `line_spacing_m` the distance
     /// between two lines. An error if the scan is too coarse to show the rows.
     pub fn new(config: StopConfig, pixel_m: f64, line_spacing_m: f64) -> Result<Self, SpmError> {
@@ -191,7 +199,7 @@ impl StopCheck {
     /// The stops do not go by this: they take whatever is darkest for the
     /// band. It is for whoever moves the tip, not to move it blind.
     pub fn sees_band(&self) -> bool {
-        let Some(from) = self.lines.len().checked_sub(4 * self.period) else {
+        let Some(from) = self.lines.len().checked_sub(SIGHT_PERIODS * self.period) else {
             return false;
         };
         // From the first dark column to the last, since rows that stand out
@@ -217,8 +225,8 @@ impl StopCheck {
 
     fn compare(&self) -> Option<Contrast> {
         let n = self.lines.len();
-        // Four periods, so that the edges are clear.
-        let recent = &self.lines[n.checked_sub(4 * self.period)?..];
+        // Enough periods that the edges are clear.
+        let recent = &self.lines[n.checked_sub(SIGHT_PERIODS * self.period)?..];
         let band = band(&column_means(recent))?;
         let lines = &recent[recent.len() - PERIODS * self.period..];
         let heights = &self.heights_m[n - lines.len()..];
