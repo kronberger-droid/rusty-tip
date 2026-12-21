@@ -6,7 +6,7 @@ use nanonis_rs::Position;
 use nanonis_rs::scan::ScanFrame;
 
 use super::PickupConfig;
-use super::events::{CloseUpEvent, DipEvent, EndEvent, ScanEvent, StateEvent};
+use super::events::{CloseUpEvent, DipEvent, EndEvent, ImageEvent, ScanEvent, StateEvent};
 use super::machine::{PickupEnd, Seen, State, Step, next};
 use super::sites::{CloseUp, MARK_M, Site, close_up_frame, on_sample, sites};
 use crate::action::scan::ScanDirectionParam;
@@ -243,7 +243,7 @@ impl<'a> Pickup<'a> {
                 if self.contact(rt, landed.value, landed.frozen) {
                     return Ok(Seen::Contact);
                 }
-                let hz = self.scan(rt)?;
+                let hz = self.scan(rt, false)?;
                 if self.contact(rt, hz, false) {
                     return Ok(Seen::Contact);
                 }
@@ -269,7 +269,7 @@ impl<'a> Pickup<'a> {
                 self.dip(rt, self.sites[site].shifted(along_m), dip)
             }
             State::Check => {
-                let hz = self.scan(rt)?;
+                let hz = self.scan(rt, true)?;
                 if self.contact(rt, hz, false) {
                     return Ok(Seen::Contact);
                 }
@@ -441,12 +441,21 @@ impl<'a> Pickup<'a> {
         self.judge.in_contact(rt.controller(), hz, frozen)
     }
 
-    /// One scan with the loop closed. Returns its mean frequency shift.
-    fn scan(&self, rt: &mut Rt) -> Result<f64, SpmError> {
+    /// One scan with the loop closed, `check` if it is the one after a dip.
+    /// Returns its mean frequency shift.
+    fn scan(&self, rt: &mut Rt, check: bool) -> Result<f64, SpmError> {
         rt.scan()?.run_once(ScanDirectionParam::Down)?;
         let mean_hz = mean(&rt.scan()?.grab(self.signals.freq_shift, true)?);
         rt.emit(Event::typed(&ScanEvent {
             mean_freq_shift_hz: mean_hz,
+        }));
+        let frame = rt.scan()?.frame()?;
+        let z_m = rt.scan()?.grab(self.signals.z, true)?;
+        rt.emit(Event::typed(&ImageEvent {
+            check,
+            width_m: frame.width_m.into(),
+            height_m: frame.height_m.into(),
+            z_m,
         }));
         Ok(mean_hz)
     }

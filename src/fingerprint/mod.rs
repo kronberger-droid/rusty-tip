@@ -179,8 +179,11 @@ impl FingerprintEnd {
 /// One line, both directions, as it was judged.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct LineEvent {
-    /// In the order scanned, from 0.
+    /// In the order scanned, from 0: the scan runs up, so from the bottom
+    /// of the frame.
     pub line: usize,
+    /// How many lines the scan has.
+    pub of: usize,
     /// How far past the height the loop held the tip was told to be.
     pub depth_m: f64,
     /// Mean frequency shift at both ends of the line, in Hz.
@@ -188,6 +191,9 @@ pub struct LineEvent {
     /// Correlation of the profiles across the rows on the oxygen and on the
     /// copper lines. Missing while no band shows.
     pub correlation: Option<f64>,
+    /// The line itself: the frequency shift in Hz, the mean of both
+    /// directions, from the left of the frame.
+    pub shift_hz: Vec<f32>,
 }
 
 impl LogEvent for LineEvent {

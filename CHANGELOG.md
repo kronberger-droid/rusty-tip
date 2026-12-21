@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   Its setup is the form of the `o-tip` config, loaded from and saved to the same file, with the tips to make, the rounds, the depths and the fingerprint at the top.
   Its run tab says which tip the job is at and what it is doing, draws the fingerprint line by line as it is taken (how alike the oxygen and the copper lines are, and how near the tip is), and lists every finished tip with how it ended.
   Not yet seen running against a controller.
+- The log of a pickup has the images now: `pickup/image` with the topography of every scan, and the pixels of every line of a fingerprint in `fingerprint/line`.
+  A fingerprint adds about 1.5 MB to the log.
 - **The `o-tip` job makes tip after tip:** `o_tip.tips` of them, one by default.
   A finished tip, passed or unverified, has its fingerprint in the log, and the first pulse of the next tip preparation takes it away; the last one stays, also when the job is stopped.
   `max_rounds` counts for each tip, `max_duration_secs` for the whole job, and two tips in a row that run out of rounds end it.
