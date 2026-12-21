@@ -41,7 +41,7 @@ const CONNECTION_SECTIONS: &[&str] = &[
 const SECTIONS: &[(&str, &[&str])] = &[
     (
         "Run",
-        &["o_tip.tips", "o_tip.max_rounds", "o_tip.max_duration_secs"],
+        &[TIPS, "o_tip.max_rounds", "o_tip.max_duration_secs"],
     ),
     (
         "Tip preparation",
@@ -64,6 +64,9 @@ const SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
 ];
+
+/// Drawn as a choice between one tip and tip after tip, not as a number.
+const TIPS: &str = "o_tip.tips";
 
 /// Drawn as a pick of the preset file's Z presets, not by the form.
 const Z_PRESET: &str = "tip_prep.z_controller_preset";
@@ -184,7 +187,9 @@ impl OTipTool {
                 .spacing([16.0, 6.0])
                 .show(ui, |ui| {
                     for path in paths {
-                        changed |= if path == Z_PRESET {
+                        changed |= if path == TIPS {
+                            tips_row(ui, &mut self.value)
+                        } else if path == Z_PRESET {
                             (self.z_preset).row(ui, &mut self.value, connection, true)
                         } else {
                             self.form.render_path(ui, &mut self.value, path)
@@ -356,7 +361,10 @@ impl Tool for OTipTool {
         note(ui, &self.message);
         ui.add_space(8.0);
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        // As wide as the page, so the scroll bar is at its edge and not
+        // over the boxes.
+        let page = egui::ScrollArea::vertical().auto_shrink([false, true]);
+        page.show(ui, |ui| {
             if self.render_form(ui, &cx.connection) {
                 self.message = None;
             }
@@ -406,7 +414,7 @@ impl Tool for OTipTool {
 
         let gap = ui.spacing().item_spacing.x;
         // Clear of the scroll bar, which floats over the right edge.
-        let side = ((ui.available_width() - gap) / 2.0 - 8.0).clamp(120.0, 460.0);
+        let side = ((ui.available_width() - gap) / 2.0 - 8.0).clamp(120.0, 450.0);
         ui.horizontal_top(|ui| {
             scan_window(
                 ui,
@@ -469,6 +477,39 @@ impl Tool for OTipTool {
             self.set_config(&config);
         }
     }
+}
+
+/// `o_tip.tips` as the choice it is at the instrument: one run that ends
+/// with the first tip made, or tip after tip, and then how many.
+fn tips_row(ui: &mut egui::Ui, value: &mut serde_json::Value) -> bool {
+    let tips = (value.pointer("/o_tip/tips"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+    let (mut after, mut count) = (tips > 1, tips.max(2));
+    ui.label("Make");
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut after, false, "one tip")
+            .on_hover_text("The run ends with the first tip that is finished, and leaves it on.");
+        ui.selectable_value(&mut after, true, "tip after tip")
+            .on_hover_text(
+                "A pulse takes a finished tip off and the next one is made, in a new \
+                 area. The last one stays on.",
+            );
+        if after {
+            ui.add(
+                egui::DragValue::new(&mut count)
+                    .range(2..=999)
+                    .suffix(" tips"),
+            );
+        }
+    });
+    ui.end_row();
+    let now = if after { count } else { 1 };
+    if now == tips {
+        return false;
+    }
+    value["o_tip"]["tips"] = now.into();
+    true
 }
 
 /// A unit variant as the log names it, with spaces.
