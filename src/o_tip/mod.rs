@@ -55,6 +55,7 @@ pub struct RoundsConfig {
     /// Time limit for the whole job, over those of tip prep and the pickup.
     /// Unset, there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-unit" = "s"))]
     pub max_duration_secs: Option<u64>,
 }
 

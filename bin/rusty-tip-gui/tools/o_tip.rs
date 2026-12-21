@@ -36,7 +36,9 @@ const CONNECTION_SECTIONS: &[&str] = &[
     "tcp_channel_mapping",
 ];
 
-/// The fields that decide a run, shown above everything else, in order.
+/// The fields that decide a run, shown above everything else, in order. The
+/// fingerprint is a table of its own under Pickup: the form reaches into an
+/// optional table only where it draws all of it.
 const FEATURED: &[&str] = &[
     "o_tip.tips",
     "o_tip.max_rounds",
@@ -47,7 +49,7 @@ const FEATURED: &[&str] = &[
     "pickup.first_depth_m",
     "pickup.max_depth_m",
     "pickup.freq_shift_bounds",
-    "pickup.fingerprint",
+    "pickup.max_fingerprints",
 ];
 
 /// What a fresh form holds: the defaults, taking fingerprints, as
@@ -155,9 +157,11 @@ impl OTipTool {
                  same one.",
             ),
         );
+        // All of `o_tip` is among the key settings.
         let hidden: Vec<&str> = CONNECTION_SECTIONS
             .iter()
             .chain(FEATURED)
+            .chain(&["o_tip"])
             .copied()
             .collect();
         changed |= self.form.render_except(ui, &mut self.value, &hidden);
