@@ -874,10 +874,14 @@ mod tests {
 
     fn view(events: Vec<Event>) -> RunView {
         let mut view = RunView::default();
-        for event in events {
+        let start = std::time::SystemTime::now();
+        for (at, mut event) in events.into_iter().enumerate() {
+            // Events are ordered by their time, and these were all made at
+            // once.
+            if let Event::Custom { timestamp, .. } = &mut event {
+                *timestamp = start + std::time::Duration::from_millis(at as u64);
+            }
             view.apply_event(event);
-            // Events are ordered by their time.
-            std::thread::sleep(std::time::Duration::from_millis(2));
         }
         view
     }

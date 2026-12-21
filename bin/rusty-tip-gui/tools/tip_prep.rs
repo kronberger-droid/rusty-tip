@@ -1038,7 +1038,8 @@ mod tests {
                 is_sharp: false,
             })
         };
-        for event in [
+        let start = std::time::SystemTime::now();
+        let events = [
             read(-1.0, true), // initial
             read(-9.0, false),
             read(-3.0, true),
@@ -1052,9 +1053,16 @@ mod tests {
             read(-2.5, true), // the site the max pulse moved on to
             read(-2.4, true),
             cycle(3, -2.4),
-        ] {
+        ];
+        for (at, mut event) in events.into_iter().enumerate() {
+            // Made at once, so their own times are as good as equal.
+            use rusty_tip::event::Event;
+            if let Event::DataCollected { timestamp, .. } | Event::Custom { timestamp, .. } =
+                &mut event
+            {
+                *timestamp = start + std::time::Duration::from_millis(2 * at as u64);
+            }
             view.apply_event(event);
-            std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let run = by_cycle(&view);
         let values: Vec<f64> = run.other_reads.iter().map(|p| p[1]).collect();
