@@ -29,6 +29,8 @@ use rusty_tip::spm_error::SpmError;
 fn config() -> PickupConfig {
     PickupConfig {
         scan_pixels: 64,
+        // The band of 20 nm has room for four.
+        max_spots: Some(3),
         settle_ms: 0,
         ramp_ms: 0,
         ..PickupConfig::default()

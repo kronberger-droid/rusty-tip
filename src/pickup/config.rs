@@ -28,8 +28,11 @@ pub struct PickupConfig {
     pub area_steps: [i16; 2],
     /// Areas to look for a band in before giving up.
     pub max_areas: usize,
-    /// Spots on the bands of one area to dip at before giving up.
-    pub max_spots: usize,
+    /// Spots on the bands of one area to dip at before giving up. Unset, as
+    /// many as the bands have room for: every spot has a circle around its
+    /// dips, and no two overlap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_spots: Option<usize>,
     /// How far the tip backs off before it plunges.
     pub retract_m: f64,
     /// Depth of the first dip at a spot.
@@ -81,7 +84,7 @@ impl Default for PickupConfig {
             scan_speed_m_s: None,
             area_steps: [5, 5],
             max_areas: 5,
-            max_spots: 3,
+            max_spots: None,
             retract_m: 300e-12,
             first_depth_m: 400e-12,
             deeper_by_m: 100e-12,
@@ -157,7 +160,7 @@ impl PickupConfig {
                 return Err("pickup.max_fingerprints has to be 1 or more".into());
             }
         }
-        if self.scan_pixels == 0 || self.max_areas == 0 || self.max_spots == 0 {
+        if self.scan_pixels == 0 || self.max_areas == 0 || self.max_spots == Some(0) {
             return Err("pickup.scan_pixels, max_areas and max_spots have to be 1 or more".into());
         }
         Ok(())

@@ -44,7 +44,8 @@ Such a tip, and one with no place for its fingerprint, is left as it is and the 
 The limit of 0.9 on how alike the lines still are was read off 80 runs of the mock, whose image with the loop off is invented, so it is a guess for the instrument.
 On 160 other O tips of the mock, 131 are repelled, 23 left undecided, 2 pass for metal and 4 for a tip that changed; of 160 metal tips 158 are told as metal, one is left undecided and one passes for a tip that changed.
 The bias is 0 V while the loop is off.
-One end of every band is kept free of dips for the close-up, which leaves a band of 20 nm two spots to dip at instead of three.
+One end of every band is kept free of dips for the close-up.
+The spots to dip at are as many as the bands have room for: each has a circle around its dips and their marks, and no two overlap (Martin, 2026-12-21).
 A second fingerprint goes elsewhere if the band has room, which it has beside the first dips of a spot and not beside all five.
 Open: a routine that finds the bias the least current flows at.
 Every line is stored with its height.

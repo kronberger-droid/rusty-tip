@@ -34,10 +34,13 @@ impl Site {
     }
 }
 
-/// Up to `count` places to dip at: the middle of every band first, then
-/// nearer to their ends. The dips at one go on for `reach_m` along the band,
-/// and all of that lies on it and clear of the other places. A band with no
-/// room for that gets none.
+/// Places to dip at, as many as the bands have room for and `most` allows:
+/// the middle of every band first, then nearer to their ends. The dips at one
+/// go on for `reach_m` along the band, and all of that lies on it. A band
+/// with no room for that gets none.
+///
+/// Every place has a circle around its dips and their marks, and no two
+/// circles overlap, on one band or on two that lie close.
 ///
 /// The first `keep_free_m` of a band stay without a dip, for a close-up, if
 /// the band has room for both. A shorter one is dipped into all the same: the
@@ -46,15 +49,16 @@ pub(super) fn sites(
     bands: &[Band],
     frame: &ScanFrame,
     pixels: (usize, usize),
-    count: usize,
+    most: Option<usize>,
     reach_m: f64,
     keep_free_m: f64,
 ) -> Vec<Site> {
+    let most = most.unwrap_or(usize::MAX);
     let on_bands: Vec<Vec<Site>> = bands
         .iter()
         .map(|band| {
             let (first, length) = start_and_length(band, frame, pixels);
-            starts(length, reach_m, count, keep_free_m)
+            starts(length, reach_m, most, keep_free_m)
                 .into_iter()
                 .map(|start_m| Site {
                     at: first.shifted(start_m),
@@ -63,11 +67,26 @@ pub(super) fn sites(
                 .collect()
         })
         .collect();
-    (0..count)
-        .flat_map(|rank| on_bands.iter().filter_map(move |sites| sites.get(rank)))
-        .copied()
-        .take(count)
-        .collect()
+    let ranks = on_bands.iter().map(Vec::len).max().unwrap_or(0);
+    let by_rank =
+        (0..ranks).flat_map(|rank| on_bands.iter().filter_map(move |sites| sites.get(rank)));
+    // Circles that touch are a mark apart, as two places on one band are.
+    let apart_m = reach_m + MARK_M - 1e-12;
+    let mut clear: Vec<Site> = Vec::new();
+    for site in by_rank {
+        if clear.len() == most {
+            break;
+        }
+        let middle = site.shifted(reach_m / 2.0);
+        let free = clear.iter().all(|taken| {
+            let other = taken.shifted(reach_m / 2.0);
+            (middle.x - other.x).hypot(middle.y - other.y) >= apart_m
+        });
+        if free {
+            clear.push(*site);
+        }
+    }
+    clear
 }
 
 /// The start of a band on the sample, and its length.
@@ -232,7 +251,7 @@ mod tests {
             width: 10.0,
         };
         let bands = [upright(20.0), upright(80.0)];
-        let found = sites(&bands, &frame, (100, 100), 3, 2e-9, 0.0);
+        let found = sites(&bands, &frame, (100, 100), Some(3), 2e-9, 0.0);
         assert_eq!(found.len(), 3);
         // The middle of the three on a band, then the one before it. The
         // dips go down the image, 1 nm to either side of the middle.
@@ -240,10 +259,37 @@ mod tests {
         close(found[0].shifted(2e-9), -3e-9, -1e-9);
         close(found[1].shifted(0.0), 3e-9, 1e-9);
         close(found[2].shifted(0.0), -3e-9, 4e-9);
-        assert!(sites(&[], &frame, (100, 100), 3, 2e-9, 0.0).is_empty());
+        assert!(sites(&[], &frame, (100, 100), None, 2e-9, 0.0).is_empty());
     }
 
     /// Whatever the length: on the band, and no dip in the mark of another.
+    #[test]
+    fn as_many_places_as_fit_and_none_in_the_circle_of_another() {
+        let frame = ScanFrame::new(Position::new(0.0, 0.0), 20e-9, 20e-9, 0.0);
+        let upright = |column| Band {
+            from: (column, 0.0),
+            to: (column, 100.0),
+            width: 10.0,
+        };
+        let count = |bands: &[Band], most| sites(bands, &frame, (100, 100), most, 4e-9, 0.0).len();
+        // 20 nm hold four places of 4 nm, a mark apart.
+        assert_eq!(count(&[upright(50.0)], None), 4);
+        assert_eq!(count(&[upright(50.0)], Some(3)), 3);
+        // Two bands far apart have room for as many each.
+        assert_eq!(count(&[upright(20.0), upright(80.0)], None), 8);
+        // 2 nm apart the circles of 5 nm overlap, so the second band gets
+        // none beside a place of the first.
+        let close_by = [upright(50.0), upright(60.0)];
+        assert_eq!(count(&close_by, None), 4);
+        let found = sites(&close_by, &frame, (100, 100), None, 4e-9, 0.0);
+        for (i, a) in found.iter().enumerate() {
+            for b in &found[i + 1..] {
+                let (a, b) = (a.shifted(2e-9), b.shifted(2e-9));
+                assert!((a.x - b.x).hypot(a.y - b.y) >= 5e-9 - 1e-12);
+            }
+        }
+    }
+
     #[test]
     fn the_start_of_a_band_stays_free_if_the_dips_fit_beside_it() {
         // 9 nm kept of 20 nm: two spots in the rest, where three fit before.

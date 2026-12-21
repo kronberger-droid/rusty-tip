@@ -21,7 +21,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   It passes only a tip the oxygen repelled, and tells the guard that this is an O tip.
   New ends: `not_oxygen` for a metal tip, `unverified` when no fingerprint could be taken or it stayed undecided, `unstable` for a tip that changed in each of `max_fingerprints` fingerprints, every one after a new check scan.
   The `o-tip` job sends a metal tip to the next pickup as it is, in a new area and without tip preparation, counted as a round; an unverified tip ends it as finished, and `o-tip` says so in its last line.
-  One end of every band long enough is kept free of dips for the close-up, which leaves a 20 nm band two spots to dip at instead of three.
+  One end of every band long enough is kept free of dips for the close-up.
+- **The pickup dips at as many spots as the bands of an area have room for**, not at three: every spot has a circle around its dips and their marks, and no two circles overlap, also on two bands that lie close.
+  `pickup.max_spots` is unset by default and caps them if set.
+  A band of 20 nm has room for four, or two beside a close-up.
   `configs/o_tip.toml` takes fingerprints, with `close_up_height_m` at 8.4 nm.
   The log has every line with its depth (`fingerprint/line`) and the end (`fingerprint/end`).
   `max_dip_m` of the limits file bounds the approach, as it does a dip.
