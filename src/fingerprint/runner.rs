@@ -213,10 +213,17 @@ fn scan(
         depth_m: 0.0,
     };
     let mut blind = 0;
+    // How alike the oxygen and the copper lines were, line by line.
+    let mut alike: Vec<f64> = Vec::new();
     let mut trace: Option<ScanLine> = None;
     loop {
         rt.check_shutdown()?;
         let Some(lines) = reader.next_lines(rt.controller(), LINE_WAIT)? else {
+            // Lines that were growing apart are no metal tip's.
+            let last = alike.len().saturating_sub(period);
+            if alike[last..].iter().any(|c| *c < config.metal_correlation) {
+                taken.end = FingerprintEnd::Turning;
+            }
             return Ok(taken);
         };
         for line in lines {
@@ -258,6 +265,7 @@ fn scan(
             let stop = check.push(shift_hz, z_m)?;
             let contrast = check.contrast();
             let in_sight = contrast.is_some() && check.sees_band();
+            alike.extend(contrast.map(|c| c.correlation));
             rt.emit(Event::typed(&LineEvent {
                 line: line.index,
                 depth_m: taken.depth_m,

@@ -8,6 +8,7 @@ use common::{FREQ_SHIFT, Fixed, Z, guarded, inert, middle, plain, recorded};
 use rusty_tip::config::AppConfig;
 use rusty_tip::controller_types::StabilityConfig;
 use rusty_tip::event::{Event, EventAccumulator};
+use rusty_tip::fingerprint::{self, FingerprintConfig, FingerprintEnd};
 use rusty_tip::guarded::GuardedController;
 use rusty_tip::machine_state::TipCondition;
 use rusty_tip::mock_controller::{DipOdds, DipRules, MockController, MockObservations, models};
@@ -53,10 +54,19 @@ fn config() -> OTipConfig {
     }
 }
 
+/// A tip that turns into this one right before a line of a scan.
+type Change = (usize, usize, TipCondition);
+
 /// Pulses make the tip sharp, and rows are wherever it lands.
-fn mock(dips: DipRules) -> MockController {
+fn mock(dips: DipRules, change: Option<Change>, fingerprints: bool) -> MockController {
     let mut scenario = plain().dips(dips).conditioned_by_pulses((-1.5, 0.0));
-    scenario.surface.rows_per_band = 18;
+    if let Some((scan, line, to)) = change {
+        scenario = scenario.tip_change(scan, line, to);
+    }
+    // A fingerprint needs bare Cu beside its band, so the band it is.
+    if !fingerprints {
+        scenario.surface.rows_per_band = 18;
+    }
     MockController::builder()
         .freq_shift_index(FREQ_SHIFT)
         .freq_shift(models::sharpens_after(2, -40.0, -1.0))
@@ -97,7 +107,16 @@ impl Run {
 }
 
 fn run(dips: DipRules, config: OTipConfig, finder: Box<Fixed>) -> Run {
-    let mut mock = mock(dips);
+    run_changing(dips, config, finder, None)
+}
+
+fn run_changing(
+    dips: DipRules,
+    config: OTipConfig,
+    finder: Box<Fixed>,
+    change: Option<Change>,
+) -> Run {
+    let mut mock = mock(dips, change, config.pickup.fingerprint.is_some());
     let obs = mock.observations();
     let registry = SignalRegistry::from_controller(&mut mock).unwrap();
     let mut controller = guarded(mock, &config.app.safety, Some(800e-12));
@@ -229,7 +248,7 @@ fn the_time_limit_holds_for_the_whole_job() {
 /// the first pulse. The log ends once, with the job.
 #[test]
 fn limits_that_forbid_the_dip_end_the_job_before_it_starts() {
-    let mut mock = mock(inert());
+    let mut mock = mock(inert(), None, false);
     let obs = mock.observations();
     let registry = SignalRegistry::from_controller(&mut mock).unwrap();
     let mut session = Session::new(None);
@@ -247,4 +266,62 @@ fn limits_that_forbid_the_dip_end_the_job_before_it_starts() {
     assert!(err.to_string().contains("max_dip_m"), "{err}");
     assert!(obs.lock().pulses.is_empty());
     assert_eq!(run_finished(&log), 1);
+}
+
+/// Takes a fingerprint of every tip the check passes.
+fn with_fingerprint() -> OTipConfig {
+    let mut config = config();
+    config.pickup.close_up_height_m = 8.4e-9;
+    config.pickup.fingerprint = Some(FingerprintConfig {
+        settle_ms: 0,
+        ..FingerprintConfig::default()
+    });
+    config
+}
+
+fn picks_up() -> DipRules {
+    DipRules {
+        pickup: DipOdds::always(1.0),
+        ..inert()
+    }
+}
+
+#[test]
+fn a_tip_the_oxygen_repels_ends_the_job_as_an_oxygen_tip() {
+    let run = run(picks_up(), with_fingerprint(), middle(32));
+    assert_eq!(run.result.as_ref().unwrap(), &Outcome::Completed);
+    assert_eq!(run.rounds(), [PickupEnd::Passed]);
+    assert_eq!(run.routines(), ["tip_prep", "pickup"]);
+    assert_eq!(run.obs.tip, Some(TipCondition::Oxygen));
+    let ends = run.log.custom::<fingerprint::EndEvent>();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0].end, FingerprintEnd::Repulsion);
+    assert_eq!(run.scans[0], run.scans[1]);
+    assert!(!run.obs.scan_running);
+}
+
+/// A tip the oxygen never repelled is a clean metal tip: no pulse, but a new
+/// place, since its dips left their marks here.
+#[test]
+fn a_metal_tip_dips_again_without_tip_prep() {
+    // The O atom is lost right before the first check scan.
+    let lost = (1, 0, TipCondition::Sharp);
+    let run = run_changing(picks_up(), with_fingerprint(), middle(32), Some(lost));
+    assert_eq!(run.result.as_ref().unwrap(), &Outcome::Completed);
+    assert_eq!(run.rounds(), [PickupEnd::NotOxygen, PickupEnd::Passed]);
+    assert_eq!(run.routines(), ["tip_prep", "pickup", "pickup"]);
+    assert_eq!(run.obs.pulses.len(), 2, "only those that made it sharp");
+    assert_eq!(run.obs.tip, Some(TipCondition::Oxygen));
+    // Overview, check and fingerprint, then the overview of the next round:
+    // between them the tip moves on, and nothing pulses it.
+    let calls = &run.obs.calls;
+    let scans: Vec<_> = (0..calls.len())
+        .filter(|at| calls[*at] == "scan_action")
+        .collect();
+    let between = &calls[scans[2]..scans[3]];
+    assert!(between.contains(&"move_motor_3d"), "{between:?}");
+    assert!(!between.contains(&"bias_pulse"), "{between:?}");
+    // It lands once there, and not where it dipped before.
+    let landings = between.iter().filter(|call| **call == "auto_approach");
+    assert_eq!(landings.count(), 1, "{between:?}");
 }

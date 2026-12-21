@@ -1049,6 +1049,19 @@
               "state"
             ],
             "type": "object"
+          },
+          {
+            "description": "Take a fingerprint of that tip on a band of the check scan.",
+            "properties": {
+              "state": {
+                "const": "fingerprint",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
           }
         ],
         "title": "StateEvent",
@@ -1192,7 +1205,7 @@
       "kind": "pickup/close_up",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "Where the close-up of the tip belongs: on a band of the check scan, clear\nof the dips. The close-up itself is not taken yet. Missing when there is\nno room for it.",
+        "description": "Where the close-up of the tip belongs, which is where its fingerprint is\ntaken if one is: on a band of the check scan, clear of the dips. Missing\nwhen there is no room for it.",
         "properties": {
           "angle_deg": {
             "description": "Clockwise.",
@@ -1238,7 +1251,22 @@
             "oneOf": [
               {
                 "const": "passed",
-                "description": "A dip changed the tip, and it is still good enough to scan with.",
+                "description": "A dip changed the tip, and it is still good enough to scan with.\nWhere fingerprints are taken, the oxygen repelled it in one as well.",
+                "type": "string"
+              },
+              {
+                "const": "not_oxygen",
+                "description": "The tip scans well, but the oxygen never repelled it as near as it\nmay go: a metal tip, which can dip again as it is.",
+                "type": "string"
+              },
+              {
+                "const": "unverified",
+                "description": "The tip scans well, but no fingerprint of it could be taken, or it\nstayed undecided. The tip is left as it is and counts as finished,\nwith nobody to vouch for it.",
+                "type": "string"
+              },
+              {
+                "const": "unstable",
+                "description": "The tip changed in every fingerprint.",
                 "type": "string"
               },
               {
@@ -1278,6 +1306,119 @@
         "required": [
           "end",
           "needs_tip_prep"
+        ],
+        "title": "EndEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "fingerprint/line",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One line, both directions, as it was judged.",
+        "properties": {
+          "bare_shift_hz": {
+            "description": "Mean frequency shift at both ends of the line, in Hz.",
+            "format": "double",
+            "type": "number"
+          },
+          "correlation": {
+            "description": "Correlation of the profiles across the rows on the oxygen and on the\ncopper lines. Missing while no band shows.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "depth_m": {
+            "description": "How far past the height the loop held the tip was told to be.",
+            "format": "double",
+            "type": "number"
+          },
+          "line": {
+            "description": "In the order scanned, from 0.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "line",
+          "depth_m",
+          "bare_shift_hz"
+        ],
+        "title": "LineEvent",
+        "type": "object"
+      }
+    },
+    {
+      "kind": "fingerprint/end",
+      "schema": {
+        "$defs": {
+          "FingerprintEnd": {
+            "description": "How a fingerprint ended.",
+            "oneOf": [
+              {
+                "const": "repulsion",
+                "description": "The oxygen repelled the tip: this is the fingerprint.",
+                "type": "string"
+              },
+              {
+                "const": "tip_change",
+                "description": "The tip changed on the way.",
+                "type": "string"
+              },
+              {
+                "const": "no_stop",
+                "description": "The tip went as near as it may, or the frame ended, without either.",
+                "type": "string"
+              },
+              {
+                "const": "no_band",
+                "description": "No band showed for too long.",
+                "type": "string"
+              },
+              {
+                "const": "turning",
+                "description": "The oxygen did not repel the tip, but its lines and the copper's were\ngrowing apart when the scan ended: too early to call it a metal tip.",
+                "type": "string"
+              },
+              {
+                "const": "shift_limit",
+                "description": "The frequency shift on the bare Cu fell below its limit.",
+                "type": "string"
+              },
+              {
+                "const": "contact",
+                "description": "The tip touched the surface.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "How the fingerprint ended, and where.",
+        "properties": {
+          "depth_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "end": {
+            "$ref": "#/$defs/FingerprintEnd"
+          },
+          "line": {
+            "description": "The last line judged, missing if none was.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "end",
+          "depth_m"
         ],
         "title": "EndEvent",
         "type": "object"

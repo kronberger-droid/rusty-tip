@@ -13,12 +13,17 @@
 //!     Dip --> Dip: shift unchanged, deeper or at the next spot
 //!     Dip --> Check: shift changed
 //!     Check --> [*]: mean shift in range
+//!     Check --> Fingerprint: in range, and fingerprints are taken
+//!     Fingerprint --> Check: the tip changed
+//!     Fingerprint --> [*]: the oxygen repelled the tip, or never did
 //! ```
 //!
 //! Contact ends it from any state. It starts from a tip known to be sharp,
 //! which [tip prep](crate::tip_prep) leaves behind, and judges one tip per
-//! run. It does not tell an O tip from a Cu tip: their scans overlap too
-//! much, so that is left to whoever labels them.
+//! run. From the scans it does not tell an O tip from a Cu tip: they overlap
+//! too much. A [fingerprint](crate::fingerprint) does, if the config has
+//! one: it is taken with the tip still landed, since its place on the check
+//! scan would not survive a withdraw.
 
 pub mod config;
 pub mod events;
