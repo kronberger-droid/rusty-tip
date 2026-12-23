@@ -33,6 +33,8 @@ const OPERATORS: (f32, i32) = (30e-9, 128);
 fn config() -> FingerprintConfig {
     FingerprintConfig {
         settle_ms: 0,
+        // Where the mock's oxygen tips have turned.
+        max_approach_m: 320e-12,
         ..FingerprintConfig::default()
     }
 }
@@ -40,7 +42,7 @@ fn config() -> FingerprintConfig {
 /// The band of the default surface, 3.06 nm wide around the origin with its
 /// rows along Y, and 2 nm of bare Cu to either side.
 fn on_the_band() -> ScanFrame {
-    ScanFrame::new(Position::new(0.0, 0.0), 7e-9, 8.4e-9, 0.0)
+    ScanFrame::new(Position::new(0.0, 0.0), 7e-9, 11.2e-9, 0.0)
 }
 
 struct Setup {
@@ -267,7 +269,7 @@ fn a_tip_that_changes_ends_it() {
 #[test]
 fn a_frame_beside_the_band_is_given_up_without_a_step() {
     let run = Setup {
-        frame: ScanFrame::new(Position::new(4.5e-9, 0.0), 2e-9, 8.4e-9, 0.0),
+        frame: ScanFrame::new(Position::new(4.5e-9, 0.0), 2e-9, 11.2e-9, 0.0),
         ..Setup::new(TipCondition::Oxygen, Contrast::Clear)
     }
     .run();
@@ -333,7 +335,7 @@ fn a_frame_too_short_for_every_step_is_refused() {
     }
     .run();
     let error = run.result.as_ref().unwrap_err().to_string();
-    assert!(error.contains("8.3 nm"), "{error}");
+    assert!(error.contains("11.2 nm"), "{error}");
     assert!(!run.obs.called("scan_action"));
     run.assert_put_back();
 }
@@ -396,4 +398,40 @@ fn an_oxygen_tip_short_of_repelling_is_not_taken_for_a_metal_tip() {
     assert!((taken.depth_m - 320e-12).abs() < 1e-15);
     assert_eq!(run.tip, None, "nothing is claimed about it");
     run.assert_put_back();
+}
+
+/// On recorded fingerprints the oxygen turned over periods after the last
+/// step. A step every period ends up to 70 pm past the turn.
+#[test]
+fn once_the_oxygen_begins_to_tell_the_tip_rests_at_every_height() {
+    for (contrast, seed) in both_contrasts(4) {
+        let run = Setup {
+            seed,
+            ..Setup::new(TipCondition::Oxygen, contrast)
+        }
+        .run();
+        assert_eq!(run.end(), FingerprintEnd::Repulsion, "{contrast:?} {seed}");
+        let lines = run.log.custom::<LineEvent>();
+        let steps = lines.windows(2).filter(|w| w[1].depth_m > w[0].depth_m);
+        let steps: Vec<usize> = steps.map(|w| w[1].line).collect();
+        let gaps: Vec<usize> = steps.windows(2).map(|w| (w[1] - w[0]) / PERIOD).collect();
+        assert_eq!(gaps[0], 1, "{contrast:?} {seed}: {gaps:?}");
+        assert_eq!(gaps.last(), Some(&3), "{contrast:?} {seed}: {gaps:?}");
+        let turn_m = run.obs.tip_look.unwrap().turn_depth_m.unwrap();
+        let past_pm = (run.taken.unwrap().depth_m - turn_m) * 1e12;
+        assert!(past_pm <= 45.0, "{contrast:?} {seed}: {past_pm}");
+    }
+}
+
+/// Where its rows first show, a metal tip's lines are unlike for a moment
+/// too. The frame has four slow steps to spare.
+#[test]
+fn a_metal_tip_loses_little_to_the_rests_and_gets_all_the_way() {
+    let run = Setup::new(TipCondition::Sharp, Contrast::Overlapping).run();
+    let lines = run.log.custom::<LineEvent>();
+    let steps = lines.windows(2).filter(|w| w[1].depth_m > w[0].depth_m);
+    let steps: Vec<usize> = steps.map(|w| w[1].line).collect();
+    let periods = (steps[steps.len() - 1] - steps[0]) / PERIOD;
+    assert!(periods <= steps.len() - 1 + 4, "{steps:?}");
+    assert!(run.taken.unwrap().reached);
 }

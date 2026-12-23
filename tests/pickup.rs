@@ -445,11 +445,14 @@ fn every_limit_it_would_run_into_is_known_beforehand() {
 }
 
 /// Takes a fingerprint of a tip the check passed, in a close-up long enough
-/// for every step.
+/// for every step. As short a one as there is, a step every period to
+/// 320 pm, so that the band of 20 nm has room for dips beside it.
 fn with_fingerprint(dips: DipRules) -> Setup {
     let mut setup = Setup::new(dips);
     setup.config.close_up_height_m = 8.4e-9;
     setup.config.fingerprint = Some(FingerprintConfig {
+        max_approach_m: 320e-12,
+        rest_periods: 1,
         settle_ms: 0,
         ..FingerprintConfig::default()
     });
