@@ -471,7 +471,7 @@ fn subtract(a: &[f64], b: &[f64]) -> Vec<f64> {
 }
 
 /// The first `count` powers of a coordinate from -1 to 1 along `n` points.
-fn powers(n: usize, count: i32) -> Vec<Vec<f64>> {
+pub(super) fn powers(n: usize, count: i32) -> Vec<Vec<f64>> {
     let at = |i: usize| 2.0 * i as f64 / (n - 1).max(1) as f64 - 1.0;
     (0..count)
         .map(|power| (0..n).map(|i| at(i).powi(power)).collect())
@@ -491,7 +491,7 @@ fn combine(basis: &[Vec<f64>], factors: &[f64]) -> Vec<f64> {
 
 /// The factors with which `basis` comes nearest to `values`. `None` if they
 /// are not settled by the points there are.
-fn least_squares(basis: &[Vec<f64>], values: &[f64]) -> Option<Vec<f64>> {
+pub(super) fn least_squares(basis: &[Vec<f64>], values: &[f64]) -> Option<Vec<f64>> {
     let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
     let n = basis.len();
     // The normal equations, with the right-hand side as the last column.

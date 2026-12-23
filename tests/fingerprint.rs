@@ -397,3 +397,28 @@ fn an_oxygen_tip_short_of_repelling_is_not_taken_for_a_metal_tip() {
     assert_eq!(run.tip, None, "nothing is claimed about it");
     run.assert_put_back();
 }
+
+/// The frame is laid along the band as an overview shows it, which is never
+/// exact. Turned, the repulsion is seen later: on a straight frame it is at
+/// most 70 pm past the turn.
+#[test]
+fn a_frame_turned_a_little_against_the_rows_ends_the_same_a_little_later() {
+    for angle in [-5.0, 5.0] {
+        let turned = |tip, contrast, seed| {
+            let mut setup = Setup::new(tip, contrast);
+            setup.seed = seed;
+            setup.frame = ScanFrame::new(Position::new(0.0, 0.0), 7e-9, 8.4e-9, angle);
+            let run = setup.run();
+            let turn_m = run.obs.tip_look.unwrap().turn_depth_m;
+            let past_pm = turn_m.map(|turn_m| (run.taken.unwrap().depth_m - turn_m) * 1e12);
+            (run.end(), past_pm)
+        };
+        for (contrast, seed) in both_contrasts(2) {
+            let (oxygen, past_pm) = turned(TipCondition::Oxygen, contrast, seed);
+            assert_eq!(oxygen, FingerprintEnd::Repulsion, "{angle} {seed}");
+            assert!(past_pm.unwrap() <= 90.0, "{angle} {seed}: {past_pm:?}");
+            let (metal, _) = turned(TipCondition::Sharp, contrast, seed);
+            assert_eq!(metal, FingerprintEnd::NoStop, "{angle} {seed}");
+        }
+    }
+}

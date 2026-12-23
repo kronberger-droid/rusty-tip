@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `cargo run --example fingerprint-replay -- scan.sxm` shows where a saved one would have stopped.
   It stops when the oxygen repels the tip, seen by the profiles across the rows on the oxygen and on the copper lines turning against each other, or when the frequency shift on the bare Cu jumps at a constant height, since then the tip has changed.
   The tip may step nearer between lines: every height it rests at gets an offset of its own when the lines are sorted into oxygen and copper.
+- **How the rows lie in a scan:** `analyzer::row_skew::row_skew` gives the angle between the rows of a band and the slow axis, from where the rows sit on every line, with a coherence that says whether rows showed at all.
+  Nothing uses it yet.
 - **Taking a fingerprint:** `fingerprint::take` scans a close-up of a band with the Z loop off and steps the tip nearer after every period along the rows, until a `StopCheck` ends it, the tip is as near as `max_approach_m` allows, no band shows, or the tip touches.
   It never steps nearer while it cannot see the band, and however it ends the tip goes back to the height the loop held before the loop closes.
   `fingerprint::Fingerprint` is the routine around it, which lands first, for a frame set by hand.
