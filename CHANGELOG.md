@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   It stops when the oxygen repels the tip, seen by the profiles across the rows on the oxygen and on the copper lines turning against each other, or when the frequency shift on the bare Cu jumps at a constant height, since then the tip has changed.
   The tip may step nearer between lines: every height it rests at gets an offset of its own when the lines are sorted into oxygen and copper.
 - **Taking a fingerprint:** `fingerprint::take` scans a close-up of a band with the Z loop off and steps the tip nearer after every period along the rows, until a `StopCheck` ends it, the tip is as near as `max_approach_m` allows, no band shows, or the tip touches.
+  Once the rows show and the oxygen lines grow unlike the copper lines, it rests `rest_periods` periods (3) at every height, since on recorded fingerprints the oxygen turned over periods after the last step.
+  `max_approach_m` is 600 pm: one recorded tip needed 533 pm.
   It never steps nearer while it cannot see the band, and however it ends the tip goes back to the height the loop held before the loop closes.
   `fingerprint::Fingerprint` is the routine around it, which lands first, for a frame set by hand.
   While the loop is off the bias is 0 V unless `scan_bias_v` says otherwise, and the bias of the loop is back before it closes.
@@ -22,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   New ends: `not_oxygen` for a metal tip, `unverified` when no fingerprint could be taken or it stayed undecided, `unstable` for a tip that changed in each of `max_fingerprints` fingerprints, every one after a new check scan.
   The `o-tip` job sends a metal tip to the next pickup as it is, in a new area and without tip preparation, counted as a round; an unverified tip ends it as finished, and `o-tip` says so in its last line.
   One end of every band long enough is kept free of dips for the close-up.
-  `configs/o_tip.toml` takes fingerprints, with `close_up_height_m` at 8.4 nm.
+  `configs/o_tip.toml` takes fingerprints, with `close_up_height_m` at 16.3 nm.
   The log has every line with its depth (`fingerprint/line`) and the end (`fingerprint/end`).
   `max_dip_m` of the limits file bounds the approach, as it does a dip.
   Tested on the mock only.

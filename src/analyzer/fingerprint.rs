@@ -85,6 +85,13 @@ pub struct Contrast {
 }
 
 impl Contrast {
+    /// Whether the rows show on the copper lines and the oxygen lines are
+    /// less like them than `alike`: the oxygen has begun to tell. Far away,
+    /// where no rows show, two profiles of noise are unlike each other too.
+    pub fn grows_apart(&self, alike: f64) -> bool {
+        self.correlation < alike && self.copper_hz > 5.0 * self.noise_hz
+    }
+
     /// Turned over, and by more than noise does.
     fn turned_over(&self) -> bool {
         self.correlation < 0.0

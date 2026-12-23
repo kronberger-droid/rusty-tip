@@ -305,8 +305,9 @@ fn limits_that_forbid_the_dip_end_the_job_before_it_starts() {
 /// Takes a fingerprint of every tip the check passes.
 fn with_fingerprint() -> OTipConfig {
     let mut config = config();
-    config.pickup.close_up_height_m = 8.4e-9;
+    config.pickup.close_up_height_m = 11.2e-9;
     config.pickup.fingerprint = Some(FingerprintConfig {
+        max_approach_m: 320e-12,
         settle_ms: 0,
         ..FingerprintConfig::default()
     });

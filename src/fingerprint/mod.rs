@@ -30,6 +30,8 @@ pub use runner::{Fingerprint, Taken, take};
 /// needs before it sees the band, and to believe that the oxygen repels.
 const WARM_UP_PERIODS: usize = SIGHT_PERIODS;
 const STOP_PERIODS: usize = 3;
+/// Steps at the slow pace a frame has room for.
+const SLOW_STEPS: usize = 4;
 
 /// Units are SI. Depths count from the height the Z loop holds, positive
 /// toward the surface.
@@ -64,6 +66,12 @@ pub struct FingerprintConfig {
     /// How much nearer the tip goes after every period along the rows.
     #[schemars(extend("x-unit" = "m", "x-display-unit" = "pm"))]
     pub step_m: f64,
+    /// Periods the tip rests at a height once the oxygen has begun to tell:
+    /// the rows show and the oxygen lines are less like the copper lines
+    /// than `metal_correlation`. On recorded fingerprints the oxygen turned
+    /// over periods after the last step, so a step every period goes past
+    /// it.
+    pub rest_periods: usize,
     /// The nearest it goes. `max_dip_m` of the limits file has to allow it.
     #[schemars(extend("x-unit" = "m", "x-display-unit" = "pm"))]
     pub max_approach_m: f64,
@@ -94,7 +102,8 @@ impl Default for FingerprintConfig {
             scan_speed_m_s: None,
             settle_ms: 500,
             step_m: 20e-12,
-            max_approach_m: 320e-12,
+            rest_periods: 3,
+            max_approach_m: 600e-12,
             blind_periods: 3,
             metal_correlation: 0.9,
             min_bare_shift_hz: None,
@@ -126,6 +135,9 @@ impl FingerprintConfig {
         if self.blind_periods == 0 {
             return Err("fingerprint.blind_periods has to be 1 or more".into());
         }
+        if self.rest_periods == 0 {
+            return Err("fingerprint.rest_periods has to be 1 or more".into());
+        }
         Ok(())
     }
 
@@ -135,10 +147,12 @@ impl FingerprintConfig {
         (self.max_approach_m / self.step_m - 1e-6).ceil().max(1.0) as usize
     }
 
-    /// Length along the rows a frame needs for the tip to get all the way
-    /// and a stop there still to be seen.
+    /// Length along the rows a frame needs for the tip to get all the way,
+    /// a few of its steps at the slow pace, and a stop there still to be
+    /// seen.
     pub fn frame_height_m(&self) -> f64 {
-        (WARM_UP_PERIODS + self.steps() + STOP_PERIODS) as f64 * self.stop.along_row_m
+        let slow = SLOW_STEPS * (self.rest_periods - 1);
+        (WARM_UP_PERIODS + self.steps() + slow + STOP_PERIODS) as f64 * self.stop.along_row_m
     }
 }
 
@@ -227,14 +241,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_frame_has_to_hold_the_warm_up_every_step_and_the_stop() {
+    fn the_frame_has_to_hold_the_warm_up_every_step_the_rests_and_the_stop() {
         let config = FingerprintConfig::default();
-        assert_eq!(config.steps(), 16);
-        assert!((config.frame_height_m() - 23.0 * 0.361e-9).abs() < 1e-15);
+        assert_eq!(config.steps(), 30);
+        // Four steps with two more periods of rest each.
+        assert!((config.frame_height_m() - (4 + 30 + 8 + 3) as f64 * 0.361e-9).abs() < 1e-15);
+        let hasty = FingerprintConfig {
+            rest_periods: 1,
+            ..FingerprintConfig::default()
+        };
+        assert!((hasty.frame_height_m() - 37.0 * 0.361e-9).abs() < 1e-15);
         let coarse = FingerprintConfig {
             step_m: 50e-12,
             ..FingerprintConfig::default()
         };
-        assert_eq!(coarse.steps(), 7);
+        assert_eq!(coarse.steps(), 12);
     }
 }
