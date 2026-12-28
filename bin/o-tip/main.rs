@@ -1,5 +1,5 @@
-//! Makes one tip with the `o_tip` job: tip prep and pickup in turn until a
-//! tip passes.
+//! Makes tips with the `o_tip` job: tip prep and pickup in turn until a tip
+//! is finished, for as many tips as the config asks for.
 
 use std::io;
 use std::path::PathBuf;
@@ -10,13 +10,13 @@ use env_logger::Env;
 use log::{error, info, warn};
 
 use rusty_tip::event::ConsoleLogger;
-use rusty_tip::o_tip::{OTipConfig, OTipJob};
+use rusty_tip::o_tip::{OTipConfig, OTipJob, TipEvent};
 use rusty_tip::pickup::PickupEnd;
 use rusty_tip::routine::Outcome;
 use rusty_tip::session::{Backend, NanonisBackend, Session};
 use rusty_tip::shutdown::ShutdownFlag;
 
-/// Sharpen a tip and dip it into the CuOx rows until one passes
+/// Sharpen a tip and dip it into the CuOx rows until its fingerprint passes
 #[derive(Parser, Debug)]
 #[command(name = "o-tip")]
 struct Args {
@@ -29,22 +29,27 @@ struct Args {
     log_level: Option<String>,
 }
 
-/// 0 for a finished tip, 2 for a run that ended without one, 1 for an error,
-/// as `tip-prep` has it. A finished tip passed, or was left unverified.
+/// 0 when every tip asked for is finished, 2 for a run that ended before
+/// that, 1 for an error, as `tip-prep` has it. A finished tip passed, or was
+/// left unverified.
 fn main() -> ExitCode {
     match run(&Args::parse()) {
-        Ok((Outcome::Completed, Some(PickupEnd::Unverified))) => {
-            let why = PickupEnd::Unverified.reason();
-            warn!("A tip is finished, but unverified: {why}");
-            ExitCode::SUCCESS
-        }
-        Ok((Outcome::Completed, _)) => {
-            info!("A tip passed");
-            ExitCode::SUCCESS
-        }
-        Ok((outcome, _)) => {
+        Ok((outcome, made)) => {
+            let ended = |end| made.iter().filter(|tip| tip.end == end).count();
+            let passed = ended(Some(PickupEnd::Passed));
+            let unverified = ended(Some(PickupEnd::Unverified));
+            info!(
+                "{passed} passed, {unverified} unverified, {} ran out of rounds",
+                ended(None)
+            );
+            if unverified > 0 {
+                warn!("Unverified: {}", PickupEnd::Unverified.reason());
+            }
+            if outcome == Outcome::Completed {
+                return ExitCode::SUCCESS;
+            }
             let (name, detail) = outcome.log_name();
-            error!("No tip: {name} {}", detail.unwrap_or_default());
+            error!("Ended early: {name} {}", detail.unwrap_or_default());
             ExitCode::from(2)
         }
         Err(e) => {
@@ -55,7 +60,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: &Args) -> Result<(Outcome, Option<PickupEnd>), Box<dyn std::error::Error>> {
+fn run(args: &Args) -> Result<(Outcome, Vec<TipEvent>), Box<dyn std::error::Error>> {
     let config = OTipConfig::load(&args.config)?;
     let level = args
         .log_level
@@ -79,5 +84,5 @@ fn run(args: &Args) -> Result<(Outcome, Option<PickupEnd>), Box<dyn std::error::
     let mut job = OTipJob::new(config);
     let outcome = session.run(&mut job, &shutdown, vec![Box::new(ConsoleLogger)]);
     session.disconnect();
-    Ok((outcome?, job.end()))
+    Ok((outcome?, job.made().to_vec()))
 }

@@ -7,12 +7,12 @@ use std::sync::Arc;
 use common::{FREQ_SHIFT, Fixed, Z, guarded, inert, middle, plain, recorded};
 use rusty_tip::config::AppConfig;
 use rusty_tip::controller_types::StabilityConfig;
-use rusty_tip::event::{Event, EventAccumulator};
+use rusty_tip::event::{Event, EventAccumulator, Observer};
 use rusty_tip::fingerprint::{self, FingerprintConfig, FingerprintEnd};
 use rusty_tip::guarded::GuardedController;
 use rusty_tip::machine_state::TipCondition;
 use rusty_tip::mock_controller::{DipOdds, DipRules, MockController, MockObservations, models};
-use rusty_tip::o_tip::{OTipConfig, OTipJob, RoundsConfig};
+use rusty_tip::o_tip::{OTipConfig, OTipJob, RoundsConfig, TipEvent};
 use rusty_tip::pickup::{EndEvent, PickupConfig, PickupEnd};
 use rusty_tip::routine::{FinishedEvent, Outcome};
 use rusty_tip::session::{Job, JobCx, PresetFiles, Session};
@@ -48,6 +48,7 @@ fn config() -> OTipConfig {
             ..PickupConfig::default()
         },
         o_tip: RoundsConfig {
+            tips: 1,
             max_rounds: 2,
             max_duration_secs: None,
         },
@@ -116,17 +117,52 @@ fn run_changing(
     finder: Box<Fixed>,
     change: Option<Change>,
 ) -> Run {
-    let mut mock = mock(dips, change, config.pickup.fingerprint.is_some());
+    let narrow = config.pickup.fingerprint.is_some();
+    run_on(mock(dips, change, narrow), config, finder)
+}
+
+fn run_on(mock: MockController, config: OTipConfig, finder: Box<Fixed>) -> Run {
+    run_until(mock, config, finder, None)
+}
+
+/// Asks for a stop once the job is done with this tip.
+struct StopAfter {
+    tip: u64,
+    shutdown: ShutdownFlag,
+}
+
+impl Observer for StopAfter {
+    fn on_event(&self, event: &Event) {
+        if let Event::Custom { kind, data, .. } = event
+            && kind == "o_tip/tip"
+            && data["tip"].as_u64() == Some(self.tip)
+        {
+            self.shutdown.request();
+        }
+    }
+}
+
+fn run_until(
+    mut mock: MockController,
+    config: OTipConfig,
+    finder: Box<Fixed>,
+    stop_after_tip: Option<u64>,
+) -> Run {
     let obs = mock.observations();
     let registry = SignalRegistry::from_controller(&mut mock).unwrap();
     let mut controller = guarded(mock, &config.app.safety, Some(800e-12));
-    let (log, events) = recorded();
+    let (log, mut events) = recorded();
+    let shutdown = ShutdownFlag::new();
+    if let Some(tip) = stop_after_tip {
+        let shutdown = shutdown.clone();
+        events.add_observer(Box::new(StopAfter { tip, shutdown }));
+    }
     let before = scan_settings(&mut controller);
     let result = OTipJob::new(config).with_finder(finder).run(JobCx {
         controller: &mut controller,
         registry: &registry,
         events: &events,
-        shutdown: &ShutdownFlag::new(),
+        shutdown: &shutdown,
     });
     let obs = obs.lock().clone();
     Run {
@@ -231,6 +267,7 @@ fn a_tip_prep_that_gives_up_ends_the_job() {
 fn the_time_limit_holds_for_the_whole_job() {
     let mut config = config();
     config.o_tip = RoundsConfig {
+        tips: 1,
         max_rounds: 1000,
         max_duration_secs: Some(6),
     };
@@ -324,4 +361,93 @@ fn a_metal_tip_dips_again_without_tip_prep() {
     // It lands once there, and not where it dipped before.
     let landings = between.iter().filter(|call| **call == "auto_approach");
     assert_eq!(landings.count(), 1, "{between:?}");
+}
+
+fn tips(run: &Run) -> Vec<TipEvent> {
+    run.log.custom::<TipEvent>()
+}
+
+/// A finished tip is pulsed away for the next, and the last one stays.
+#[test]
+fn tip_after_tip_each_pulsed_away_but_the_last() {
+    let mut config = with_fingerprint();
+    config.o_tip.tips = 3;
+    let run = run(picks_up(), config, middle(32));
+    assert_eq!(run.result.as_ref().unwrap(), &Outcome::Completed);
+    let made = tips(&run);
+    assert_eq!(made.len(), 3);
+    for (at, tip) in made.iter().enumerate() {
+        assert_eq!(tip.tip, at + 1);
+        assert_eq!(tip.end, Some(PickupEnd::Passed));
+        assert_eq!(tip.rounds, 1);
+        assert_eq!(tip.fingerprint, Some(FingerprintEnd::Repulsion));
+        assert!(tip.depth_m.unwrap() > 0.0);
+    }
+    let round = ["tip_prep", "pickup"];
+    assert_eq!(run.routines(), [round, round, round].concat());
+    // Two pulses make the first tip sharp, and one takes each O tip away.
+    assert_eq!(run.obs.pulses.len(), 4);
+    assert!(run.obs.dips.iter().all(|d| d.before == TipCondition::Sharp));
+    // Each on a band no dip has marked.
+    assert_eq!(run.obs.dips.len(), 3);
+    assert!(run.obs.dips.iter().all(|d| d.in_band));
+    // Nothing after the last fingerprint but the withdraw.
+    assert_eq!(run.obs.tip, Some(TipCondition::Oxygen));
+    assert!(run.obs.last_index("bias_pulse") < run.obs.last_index("scan_action"));
+    assert_eq!(run.scans[0], run.scans[1]);
+}
+
+/// A tip nobody vouches for is finished too, and the next one follows.
+#[test]
+fn an_unverified_tip_counts_and_the_next_follows() {
+    let mut config = with_fingerprint();
+    config.o_tip.tips = 2;
+    // A band wider than the close-up, so no fingerprint sees it as one.
+    let run = run_on(mock(picks_up(), None, false), config, middle(32));
+    assert_eq!(run.result.as_ref().unwrap(), &Outcome::Completed);
+    let made = tips(&run);
+    assert_eq!(made.len(), 2);
+    for tip in &made {
+        assert_eq!(tip.end, Some(PickupEnd::Unverified));
+        assert_eq!(tip.fingerprint, Some(FingerprintEnd::NoBand));
+    }
+    // The first was an O tip all the same, and is gone.
+    assert_eq!(run.obs.pulses.len(), 3);
+    assert_eq!(run.obs.dips.len(), 2);
+}
+
+#[test]
+fn one_tip_is_what_the_job_makes_unless_told() {
+    let run = run(picks_up(), with_fingerprint(), middle(32));
+    let made = tips(&run);
+    assert_eq!(made.len(), 1);
+    assert_eq!(run.obs.pulses.len(), 2);
+}
+
+/// Two tips in a row that no round finishes: more rounds would not help.
+#[test]
+fn tips_that_keep_running_out_of_rounds_end_the_job() {
+    let mut config = config();
+    config.o_tip.tips = 5;
+    let run = run(inert(), config, middle(32));
+    let Ok(Outcome::NotReached(_)) = run.result else {
+        panic!("{:?}", run.result);
+    };
+    let made = tips(&run);
+    assert_eq!(made.len(), 2);
+    assert!(made.iter().all(|tip| tip.end.is_none() && tip.rounds == 2));
+}
+
+/// The tip the job is stopped with is not pulsed away for a next one.
+#[test]
+fn a_stop_between_two_tips_leaves_the_finished_one() {
+    let mut config = with_fingerprint();
+    config.o_tip.tips = 3;
+    let run = run_until(mock(picks_up(), None, true), config, middle(32), Some(1));
+    assert_eq!(run.result.as_ref().unwrap(), &Outcome::StoppedByUser);
+    assert_eq!(tips(&run).len(), 1);
+    assert_eq!(run.obs.pulses.len(), 2, "only those that made it sharp");
+    assert_eq!(run.obs.tip, Some(TipCondition::Oxygen));
+    assert_eq!(run.scans[0], run.scans[1]);
+    assert!(!run.obs.scan_running);
 }
