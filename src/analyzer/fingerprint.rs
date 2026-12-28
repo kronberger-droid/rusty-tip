@@ -95,6 +95,9 @@ const JUMP_LINES: usize = 3;
 /// most it may have moved in them.
 const STILL_LINES: usize = 9;
 const STILL_M: f64 = 1.5e-12;
+/// The most heights the tip may rest at within the lines compared for each
+/// to get an offset of its own.
+const MOST_RESTS: usize = 5;
 /// Periods compared at once. Only every second line counts as oxygen or
 /// copper, so one period alone is too noisy.
 const PERIODS: usize = 2;
@@ -187,6 +190,7 @@ impl StopCheck {
         let recent = &self.lines[n.checked_sub(4 * self.period)?..];
         let band = band(&column_means(recent))?;
         let lines = &recent[recent.len() - PERIODS * self.period..];
+        let heights = &self.heights_m[n - lines.len()..];
 
         // To the middle between two rows.
         let row = self.config.row_spacing_m;
@@ -202,7 +206,7 @@ impl StopCheck {
             return None;
         }
 
-        let [a, b] = [left, right].map(|columns| self.compare_at(lines, columns));
+        let [a, b] = [left, right].map(|columns| self.compare_at(lines, heights, columns));
         let (a, b) = (a?, b?);
         let mean = |of: fn(&Contrast) -> f64| (of(&a) + of(&b)) / 2.0;
         Some(Contrast {
@@ -213,8 +217,13 @@ impl StopCheck {
         })
     }
 
-    fn compare_at(&self, lines: &[Vec<f64>], columns: Range<usize>) -> Option<Contrast> {
-        let (oxygen, copper) = self.oxygen_and_copper(lines, &columns)?;
+    fn compare_at(
+        &self,
+        lines: &[Vec<f64>],
+        heights: &[f64],
+        columns: Range<usize>,
+    ) -> Option<Contrast> {
+        let (oxygen, copper) = self.oxygen_and_copper(lines, heights, &columns)?;
         // What is left of each line without its slow part, which the edge of
         // the band and the attraction from farther away make.
         let slow = powers(columns.len(), 4);
@@ -246,19 +255,26 @@ impl StopCheck {
     /// Which lines pass over the oxygen atoms and which over the copper
     /// between them: the crests and the troughs of a wave fitted to the mean
     /// of every line. What lies in between belongs to neither.
+    ///
+    /// A step nearer shifts the mean of all lines after it by more than the
+    /// atoms do, so every height the tip rested at gets an offset of its own.
     fn oxygen_and_copper(
         &self,
         lines: &[Vec<f64>],
+        heights: &[f64],
         columns: &Range<usize>,
     ) -> Option<(Vec<usize>, Vec<usize>)> {
         let means: Vec<f64> = lines.iter().map(|l| mean(&l[columns.clone()])).collect();
         let phase = |line: usize| TAU * line as f64 / self.period as f64;
-        let mut basis = powers(lines.len(), 3);
-        basis.push((0..lines.len()).map(|l| phase(l).cos()).collect());
-        basis.push((0..lines.len()).map(|l| phase(l).sin()).collect());
+        let mut basis = vec![
+            (0..lines.len()).map(|l| phase(l).cos()).collect(),
+            (0..lines.len()).map(|l| phase(l).sin()).collect(),
+        ];
+        basis.extend(powers(lines.len(), 3));
+        basis.extend(rests(heights));
         let fit = least_squares(&basis, &means)?;
-        let wave = combine(&basis[3..], &fit[3..]);
-        let edge = 0.6 * fit[3].hypot(fit[4]);
+        let wave = combine(&basis[..2], &fit[..2]);
+        let edge = 0.6 * fit[0].hypot(fit[1]);
 
         let lines_where = |keep: &dyn Fn(f64) -> bool| -> Vec<usize> {
             (0..wave.len()).filter(|l| keep(wave[*l])).collect()
@@ -317,6 +333,32 @@ impl StopCheck {
         let noise = 1.48 * median(&spread);
         (jump.abs() > self.config.min_tip_change_hz.max(6.0 * noise)).then_some(jump)
     }
+}
+
+/// One column for every height the tip rested at after the first: 1 on its
+/// lines and 0 elsewhere. None for a tip that kept one height, and none for
+/// one that moved every few lines, whose mean changes as smoothly as the slow
+/// part does anyway.
+fn rests(heights: &[f64]) -> Vec<Vec<f64>> {
+    let mut starts = vec![0];
+    for line in 1..heights.len() {
+        if (heights[line] - heights[line - 1]).abs() >= STILL_M {
+            starts.push(line);
+        }
+    }
+    if starts.len() < 2 || starts.len() > MOST_RESTS {
+        return Vec::new();
+    }
+    starts[1..]
+        .iter()
+        .enumerate()
+        .map(|(rest, from)| {
+            let to = starts.get(rest + 2).copied().unwrap_or(heights.len());
+            (0..heights.len())
+                .map(|line| f64::from(u8::from((*from..to).contains(&line))))
+                .collect()
+        })
+        .collect()
 }
 
 /// Where the band is: the longest stretch that is darker than halfway between
@@ -506,6 +548,23 @@ mod tests {
             Some((line, Stop::Repulsion { correlation })) => {
                 assert!((150 + PERIOD..150 + 3 * PERIOD).contains(&line), "{line}");
                 assert!(correlation < 0.0);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A step nearer every period shifts all lines by more than the atoms
+    /// do, and must not hide which lines are the oxygen ones.
+    #[test]
+    fn repulsion_is_seen_while_the_tip_steps_nearer() {
+        let surface = Surface {
+            oxygen: |line| if line < 150 { 1.0 } else { -0.5 },
+            tip_hz: |line| (line / PERIOD) as f64 * -0.4,
+            height_m: |line| (line / PERIOD) as f64 * -20e-12,
+        };
+        match surface.scan() {
+            Some((line, Stop::Repulsion { .. })) => {
+                assert!((150 + PERIOD..150 + 3 * PERIOD).contains(&line), "{line}");
             }
             other => panic!("{other:?}"),
         }

@@ -11,6 +11,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **When to stop a fingerprint:** `analyzer::fingerprint::StopCheck` judges the lines of a close-up as they are scanned.
   It stops when the oxygen repels the tip, seen by the profiles across the rows on the oxygen and on the copper lines turning against each other, or when the frequency shift on the bare Cu jumps at a constant height, since then the tip has changed.
   Nothing takes a fingerprint yet; `cargo run --example fingerprint-replay -- scan.sxm` shows where a saved one would have stopped.
+  The tip may step nearer between lines: every height it rests at gets an offset of its own when the lines are sorted into oxygen and copper.
+- **The mock can be scanned with the Z loop off.**
+  The tip then keeps its height, `set_z_position` moves it between two lines, and the frequency shift carries the image: a band, and rows that grow as the tip comes nearer.
+  On a tip with an O atom the rows turn over on the oxygen lines at `TipLook::turn_depth_m`, on a metal tip never, so a fingerprint can be taken and stopped on the mock.
+  `MockObservations::scanned_depths_m` records how near the tip was on every line.
+  The sizes are made up after one recorded fingerprint.
 - The pickup logs where a close-up of the tip belongs (`pickup/close_up`): a frame laid onto a band of the check scan, with its lines across the rows, as wide as the band and `close_up_margin_m` to either side, and clear of the dips.
   The close-up itself is not taken yet.
 - **Breaking (library):** `analyzer::rows::Band` has a `width`, which every `RowFinder` has to give.

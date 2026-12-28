@@ -30,6 +30,9 @@ The loop is off, and the tip moves nearer every few lines until the oxygen repel
 A jump of the frequency shift on the bare Cu at a constant height ends it too, since then the tip has changed.
 Both are built, in `src/analyzer/fingerprint.rs`.
 The second needs 12 lines at one height to tell a jump from a step, so the steps have to be farther apart than that.
+A step shifts all lines after it by more than the atoms do, so the first gives every height an offset of its own, for up to five heights in two periods.
+The mock can be scanned this way: a step of 20 pm after every period, 320 pm in 16 periods, ends in the right stop for an O tip and a Cu tip.
+A tip that changes is seen only from nine lines after a step to three before the next, which is half of the lines: open, see `tests/mock_fingerprint.rs`.
 A step sent at the end of a line arrives in the first pixels of the next one, as tried on the Nanonis demo.
 A largest approach and a limit on the frequency shift of the bare Cu end it as well, since a Cu tip may never get there.
 Every line is stored with its height.
