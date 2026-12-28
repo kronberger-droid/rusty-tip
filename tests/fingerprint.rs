@@ -385,3 +385,18 @@ fn rows_three_degrees_off_the_frame_are_stopped_the_same() {
         assert!((-30.0..=70.0).contains(&past_pm), "{seed}: {past_pm}");
     }
 }
+
+/// One of the mock's O tips that turn too near the limit for the stop to see
+/// it in time. Its lines are growing apart by then, which a metal tip's
+/// seldom are.
+#[test]
+fn an_oxygen_tip_short_of_repelling_is_not_taken_for_a_metal_tip() {
+    let mut setup = Setup::new(TipCondition::Oxygen, Contrast::Overlapping);
+    setup.seed = 10;
+    let run = setup.run();
+    assert_eq!(run.end(), FingerprintEnd::Turning);
+    let taken = run.taken.unwrap();
+    assert!((taken.depth_m - 320e-12).abs() < 1e-15);
+    assert_eq!(run.tip, None, "nothing is claimed about it");
+    run.assert_put_back();
+}

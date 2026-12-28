@@ -39,9 +39,11 @@ pub struct FingerprintConfig {
     /// [`Fingerprint`] routine sets them; [`take`] goes by what is set.
     pub bias_v: f64,
     pub z_setpoint_a: f64,
-    /// Bias while the loop is off. Unset, the one it had. The tip comes
-    /// several hundred pm nearer than the loop held it, where a bias made
-    /// for tunnelling draws a current the preamplifier cannot take.
+    /// Bias while the loop is off, near zero unless told otherwise. Unset,
+    /// the one the loop had. The tip comes several hundred pm nearer than the
+    /// loop held it, where a bias made for tunnelling draws a current the
+    /// preamplifier cannot take. Best would be the bias the least current
+    /// flows at on this surface, which nothing finds yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scan_bias_v: Option<f64>,
     /// Distance between two pixels and between two lines.
@@ -59,6 +61,11 @@ pub struct FingerprintConfig {
     /// Periods along the rows without a band in sight after which it gives
     /// up.
     pub blind_periods: usize,
+    /// How alike the oxygen and the copper lines have to be still over the
+    /// last period for a tip the oxygen never repelled to be a metal tip, as
+    /// their correlation. Below it they were growing apart, as they do
+    /// before the oxygen repels.
+    pub metal_correlation: f64,
     /// Frequency shift on the bare Cu below which it gives up. Unset, there
     /// is no such limit.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -72,13 +79,14 @@ impl Default for FingerprintConfig {
         Self {
             bias_v: -0.2,
             z_setpoint_a: 100e-12,
-            scan_bias_v: None,
+            scan_bias_v: Some(0.0),
             pixel_m: 0.02e-9,
             scan_speed_m_s: None,
             settle_ms: 500,
             step_m: 20e-12,
             max_approach_m: 320e-12,
             blind_periods: 3,
+            metal_correlation: 0.9,
             min_bare_shift_hz: None,
             stop: StopConfig::default(),
         }
@@ -101,6 +109,9 @@ impl FingerprintConfig {
                     "fingerprint.{name} has to be positive, not {value}"
                 ));
             }
+        }
+        if !(-1.0..=1.0).contains(&self.metal_correlation) {
+            return Err("fingerprint.metal_correlation has to be from -1 to 1".into());
         }
         if self.blind_periods == 0 {
             return Err("fingerprint.blind_periods has to be 1 or more".into());
@@ -133,6 +144,9 @@ pub enum FingerprintEnd {
     NoStop,
     /// No band showed for too long.
     NoBand,
+    /// The oxygen did not repel the tip, but its lines and the copper's were
+    /// growing apart when the scan ended: too early to call it a metal tip.
+    Turning,
     /// The frequency shift on the bare Cu fell below its limit.
     ShiftLimit,
     /// The tip touched the surface.
@@ -146,6 +160,7 @@ impl FingerprintEnd {
             Self::TipChange => "the tip changed during the fingerprint",
             Self::NoStop => "the oxygen never repelled the tip",
             Self::NoBand => "no band showed in the fingerprint",
+            Self::Turning => "the oxygen had begun to tell, but did not repel the tip",
             Self::ShiftLimit => "the frequency shift on the bare Cu fell below its limit",
             Self::Contact => "the tip touched the surface during the fingerprint",
         }

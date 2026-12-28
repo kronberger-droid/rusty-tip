@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::PickupConfig;
+use crate::fingerprint::FingerprintEnd;
 
 /// What the routine is doing. Everything the next decision needs is in here,
 /// counted from 0.
@@ -16,6 +17,8 @@ pub enum State {
     Dip { site: usize, of: usize, dip: usize },
     /// Scan again with the tip the dip made.
     Check,
+    /// Take a fingerprint of that tip on a band of the check scan.
+    Fingerprint,
 }
 
 /// What came of it.
@@ -29,6 +32,17 @@ pub enum Seen {
     Change { hz: f64 },
     /// Mean frequency shift of the scan, from [`State::Check`].
     Mean { hz: f64 },
+    /// How the fingerprint ended, which one of this run it was, counted from
+    /// 1, and whether the tip got as near as it may. From
+    /// [`State::Fingerprint`].
+    Fingerprint {
+        end: FingerprintEnd,
+        taken: usize,
+        reached: bool,
+    },
+    /// No band of the check scan has room for a fingerprint. From
+    /// [`State::Fingerprint`].
+    NoCloseUp,
 }
 
 /// How a pickup ends.
@@ -36,7 +50,17 @@ pub enum Seen {
 #[serde(rename_all = "snake_case")]
 pub enum PickupEnd {
     /// A dip changed the tip, and it is still good enough to scan with.
+    /// Where fingerprints are taken, the oxygen repelled it in one as well.
     Passed,
+    /// The tip scans well, but the oxygen never repelled it as near as it
+    /// may go: a metal tip, which can dip again as it is.
+    NotOxygen,
+    /// The tip scans well, but no fingerprint of it could be taken, or it
+    /// stayed undecided. The tip is left as it is and counts as finished,
+    /// with nobody to vouch for it.
+    Unverified,
+    /// The tip changed in every fingerprint.
+    Unstable,
     /// In contact, which only tip prep gets out of.
     Contact,
     /// A dip changed the tip to one out of range.
@@ -51,15 +75,30 @@ impl PickupEnd {
     /// Whether tip prep is what the tip needs next. Without a band it is the
     /// sample that has to change.
     pub fn needs_tip_prep(self) -> bool {
-        matches!(self, Self::Contact | Self::OutOfRange | Self::NoChange)
+        matches!(
+            self,
+            Self::Contact | Self::OutOfRange | Self::NoChange | Self::Unstable
+        )
+    }
+
+    /// Whether the run is over with a tip to keep, vouched for or not.
+    pub fn finished(self) -> bool {
+        matches!(self, Self::Passed | Self::Unverified)
+    }
+
+    /// Whether the tip is fit for another pickup as it is, somewhere else.
+    pub fn dips_again(self) -> bool {
+        self == Self::NotOxygen
     }
 
     /// Whether tip prep has to pulse even if it finds the tip sharp, since it
     /// would hand the same tip back.
     pub fn needs_pulse(self) -> bool {
         match self {
-            Self::OutOfRange | Self::NoChange => true,
-            Self::Passed | Self::Contact | Self::NoBands => false,
+            Self::OutOfRange | Self::NoChange | Self::Unstable => true,
+            Self::Passed | Self::Contact | Self::NoBands | Self::NotOxygen | Self::Unverified => {
+                false
+            }
         }
     }
 
@@ -67,6 +106,9 @@ impl PickupEnd {
     pub fn reason(self) -> &'static str {
         match self {
             Self::Passed => "the dip changed the tip, and its frequency shift is in range",
+            Self::NotOxygen => "the oxygen never repelled the tip in its fingerprint",
+            Self::Unverified => "no fingerprint vouches for the tip",
+            Self::Unstable => "the tip changed in every fingerprint",
             Self::Contact => "the tip is in contact",
             Self::OutOfRange => "the frequency shift is out of range after the dip",
             Self::NoChange => "no dip changed the frequency shift",
@@ -127,12 +169,36 @@ pub fn next(state: State, seen: Seen, config: &PickupConfig) -> Step {
 
         (State::Check, Seen::Mean { hz }) => {
             let [low, high] = config.freq_shift_bounds;
-            End(if (low..=high).contains(&hz) {
-                PickupEnd::Passed
+            if !(low..=high).contains(&hz) {
+                End(PickupEnd::OutOfRange)
+            } else if config.fingerprint.is_some() {
+                Go(State::Fingerprint)
             } else {
-                PickupEnd::OutOfRange
-            })
+                End(PickupEnd::Passed)
+            }
         }
+
+        (State::Fingerprint, Seen::NoCloseUp) => End(PickupEnd::Unverified),
+        (
+            State::Fingerprint,
+            Seen::Fingerprint {
+                end,
+                taken,
+                reached,
+            },
+        ) => match end {
+            FingerprintEnd::Repulsion => End(PickupEnd::Passed),
+            FingerprintEnd::NoStop if reached => End(PickupEnd::NotOxygen),
+            // The frame ran out first, so nothing is known: to call it a
+            // metal tip would send an O tip back to dip its oxygen away.
+            FingerprintEnd::NoStop => End(PickupEnd::Unverified),
+            FingerprintEnd::NoBand | FingerprintEnd::Turning => End(PickupEnd::Unverified),
+            FingerprintEnd::ShiftLimit => End(PickupEnd::OutOfRange),
+            FingerprintEnd::Contact => End(PickupEnd::Contact),
+            // Another tip now, which the scan has to pass again.
+            FingerprintEnd::TipChange if taken < config.max_fingerprints => Go(State::Check),
+            FingerprintEnd::TipChange => End(PickupEnd::Unstable),
+        },
 
         (state, seen) => unreachable!("{state:?} does not see {seen:?}"),
     }
@@ -201,8 +267,109 @@ mod tests {
     }
 
     #[test]
+    fn a_fingerprint_follows_the_check_where_one_is_configured() {
+        let config = PickupConfig {
+            fingerprint: Some(crate::fingerprint::FingerprintConfig::default()),
+            max_fingerprints: 2,
+            ..config()
+        };
+        let took = |end, taken| Seen::Fingerprint {
+            end,
+            taken,
+            reached: true,
+        };
+        let short = Seen::Fingerprint {
+            end: FingerprintEnd::NoStop,
+            taken: 1,
+            reached: false,
+        };
+        assert_eq!(
+            next(State::Fingerprint, short, &config),
+            End(PickupEnd::Unverified)
+        );
+        for (state, seen, expected) in [
+            (
+                State::Check,
+                Seen::Mean { hz: -2.0 },
+                Go(State::Fingerprint),
+            ),
+            (
+                State::Check,
+                Seen::Mean { hz: -9.0 },
+                End(PickupEnd::OutOfRange),
+            ),
+            (
+                State::Fingerprint,
+                Seen::NoCloseUp,
+                End(PickupEnd::Unverified),
+            ),
+            (
+                State::Fingerprint,
+                took(FingerprintEnd::Repulsion, 1),
+                End(PickupEnd::Passed),
+            ),
+            (
+                State::Fingerprint,
+                took(FingerprintEnd::NoStop, 1),
+                End(PickupEnd::NotOxygen),
+            ),
+            (
+                State::Fingerprint,
+                took(FingerprintEnd::NoBand, 1),
+                End(PickupEnd::Unverified),
+            ),
+            (
+                State::Fingerprint,
+                took(FingerprintEnd::Turning, 1),
+                End(PickupEnd::Unverified),
+            ),
+            (
+                State::Fingerprint,
+                took(FingerprintEnd::ShiftLimit, 1),
+                End(PickupEnd::OutOfRange),
+            ),
+            (
+                State::Fingerprint,
+                took(FingerprintEnd::Contact, 1),
+                End(PickupEnd::Contact),
+            ),
+            (
+                State::Fingerprint,
+                took(FingerprintEnd::TipChange, 1),
+                Go(State::Check),
+            ),
+            (
+                State::Fingerprint,
+                took(FingerprintEnd::TipChange, 2),
+                End(PickupEnd::Unstable),
+            ),
+        ] {
+            assert_eq!(next(state, seen, &config), expected, "{state:?} {seen:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_metal_tip_dips_again_as_it_is() {
+        use PickupEnd::*;
+        for end in [
+            Passed, NotOxygen, Unverified, Unstable, Contact, OutOfRange, NoChange, NoBands,
+        ] {
+            assert_eq!(end.dips_again(), end == NotOxygen);
+            assert!(!(end.dips_again() && end.needs_tip_prep()));
+            assert_eq!(end.finished(), matches!(end, Passed | Unverified));
+            assert!(!(end.finished() && (end.dips_again() || end.needs_tip_prep())));
+        }
+        assert!(Unstable.needs_tip_prep() && Unstable.needs_pulse());
+    }
+
+    #[test]
     fn contact_ends_it_from_anywhere() {
-        for state in [State::Overview { area: 0 }, dip(0, 0), State::Check] {
+        for state in [
+            State::Overview { area: 0 },
+            dip(0, 0),
+            State::Check,
+            State::Fingerprint,
+        ] {
             assert_eq!(
                 next(state, Seen::Contact, &config()),
                 End(PickupEnd::Contact)

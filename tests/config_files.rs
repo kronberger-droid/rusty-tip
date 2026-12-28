@@ -111,11 +111,20 @@ fn shipped_presets_parse_and_validate() {
 fn the_o_tip_config_and_its_limits_fit_together() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let config = rusty_tip::o_tip::OTipConfig::load(&root.join("configs/o_tip.toml")).unwrap();
-    // It says what the defaults are, so that the two cannot drift apart.
-    assert_eq!(config.pickup, Default::default());
+    // It says what the defaults are, so that the two cannot drift apart,
+    // and takes fingerprints on top, in a close-up long enough for them.
+    let fingerprint = rusty_tip::fingerprint::FingerprintConfig::default();
+    let defaults = rusty_tip::pickup::PickupConfig {
+        close_up_height_m: 8.4e-9,
+        fingerprint: Some(fingerprint.clone()),
+        ..Default::default()
+    };
+    assert_eq!(config.pickup, defaults);
+    config.pickup.validate().unwrap();
     let file = config.app.safety.limits_file.expect("a limits file");
     let limits = rusty_tip::limits::Limits::load(&root.join(file)).unwrap();
     assert!(limits.max_dip_m.unwrap() >= config.pickup.max_depth_m);
+    assert!(limits.max_dip_m.unwrap() >= fingerprint.max_approach_m);
 }
 
 #[test]

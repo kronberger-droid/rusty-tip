@@ -11,7 +11,8 @@ use common::{CURRENT, FREQ_SHIFT, Fixed, Z, guarded, inert, middle, plain, recor
 use rusty_tip::analyzer::cuox_mask::CuoxMaskFinder;
 use rusty_tip::analyzer::rows::{Band, RowFinder};
 use rusty_tip::config::{AppConfig, ContactSignal};
-use rusty_tip::event::{Event, EventAccumulator};
+use rusty_tip::event::{Event, EventAccumulator, Observer};
+use rusty_tip::fingerprint::{FingerprintConfig, FingerprintEnd};
 use rusty_tip::limits::Limits;
 use rusty_tip::machine_state::{Requirement, TipCondition, TowardSurface};
 use rusty_tip::mock_controller::{
@@ -28,6 +29,8 @@ use rusty_tip::spm_error::SpmError;
 fn config() -> PickupConfig {
     PickupConfig {
         scan_pixels: 64,
+        // The band of 20 nm has room for four.
+        max_spots: Some(3),
         settle_ms: 0,
         ramp_ms: 0,
         ..PickupConfig::default()
@@ -54,6 +57,25 @@ struct Setup {
     /// Have the guard go by the current, and take this one for contact.
     contact_current_a: Option<f64>,
     noise_hz: f64,
+    /// Ask for a stop once this line of a fingerprint is logged.
+    stop_at_line: Option<u64>,
+}
+
+/// Asks for a stop when a line of the fingerprint is logged.
+struct StopAt {
+    line: u64,
+    shutdown: ShutdownFlag,
+}
+
+impl Observer for StopAt {
+    fn on_event(&self, event: &Event) {
+        if let Event::Custom { kind, data, .. } = event
+            && kind == "fingerprint/line"
+            && data["line"].as_u64() == Some(self.line)
+        {
+            self.shutdown.request();
+        }
+    }
 }
 
 impl Setup {
@@ -67,6 +89,7 @@ impl Setup {
             sharp: true,
             contact_current_a: None,
             noise_hz: 0.0,
+            stop_at_line: None,
         }
     }
 
@@ -90,14 +113,19 @@ impl Setup {
         if self.sharp {
             controller.set_tip(TipCondition::Sharp);
         }
-        let (log, events) = recorded();
+        let (log, mut events) = recorded();
+        let shutdown = ShutdownFlag::new();
+        if let Some(line) = self.stop_at_line {
+            let shutdown = shutdown.clone();
+            events.add_observer(Box::new(StopAt { line, shutdown }));
+        }
         let signals = PickupSignals {
             z: Z,
             freq_shift: FREQ_SHIFT,
             current: CURRENT,
         };
         let mut pickup = Pickup::new(&app, self.config, signals, &*self.finder).unwrap();
-        let result = run_routine(&mut controller, &events, &ShutdownFlag::new(), &mut pickup);
+        let result = run_routine(&mut controller, &events, &shutdown, &mut pickup);
         let obs = obs.lock().clone();
         Run {
             result,
@@ -416,4 +444,164 @@ fn every_limit_it_would_run_into_is_known_beforehand() {
         tighten(&mut limits);
         assert!(!allowed(limits.clone()), "{limits:?}");
     }
+}
+
+/// Takes a fingerprint of a tip the check passed, in a close-up long enough
+/// for every step.
+fn with_fingerprint(dips: DipRules) -> Setup {
+    let mut setup = Setup::new(dips);
+    setup.config.close_up_height_m = 8.4e-9;
+    setup.config.fingerprint = Some(FingerprintConfig {
+        settle_ms: 0,
+        ..FingerprintConfig::default()
+    });
+    setup
+}
+
+/// Two spots, since one end of the band is kept for the close-up.
+const PICKED_UP: [State; 4] = [
+    State::Overview { area: 0 },
+    State::Dip {
+        site: 0,
+        of: 2,
+        dip: 0,
+    },
+    State::Check,
+    State::Fingerprint,
+];
+
+fn picks_up() -> DipRules {
+    DipRules {
+        pickup: DipOdds::always(1.0),
+        ..inert()
+    }
+}
+
+#[test]
+fn a_tip_the_oxygen_repels_passes_as_an_oxygen_tip() {
+    let run = with_fingerprint(picks_up()).run();
+    assert_eq!(run.result.unwrap(), Outcome::Completed);
+    assert_eq!(run.end, Some(PickupEnd::Passed));
+    assert_eq!(run.states, PICKED_UP);
+    assert_eq!(run.tip, Some(TipCondition::Oxygen));
+    // Taken where the close-up was placed, with the tip still landed.
+    let close_up = &run.log.custom::<CloseUpEvent>()[0];
+    assert!((close_up.height_m - 8.4e-9).abs() < 1e-14, "{close_up:?}");
+    let check = run.obs.last_index("auto_approach");
+    assert!(check < run.obs.last_index("scan_action"));
+}
+
+/// Another metal tip, which the dip changed all the same.
+#[test]
+fn a_metal_tip_is_told_apart_and_stays_sharp() {
+    // The mock's dips make no metal tip on a band, so the O atom is lost
+    // right before the check scan.
+    let mut setup = with_fingerprint(picks_up());
+    setup.scenario = setup.scenario.tip_change(1, 0, TipCondition::Sharp);
+    let run = setup.run();
+    let end = PickupEnd::NotOxygen;
+    assert_eq!(run.end, Some(end));
+    assert_eq!(run.result.unwrap(), Outcome::NotReached(end.reason()));
+    assert_eq!(run.states.last(), Some(&State::Fingerprint));
+    assert_eq!(run.obs.tip, Some(TipCondition::Sharp));
+    assert_eq!(run.tip, Some(TipCondition::Sharp));
+    assert!(end.dips_again() && !end.needs_tip_prep());
+    assert!(run.obs.dips[0].in_band);
+}
+
+/// Picks up at 800 pm, the fifth dip of a spot.
+fn picks_up_deep() -> DipRules {
+    DipRules {
+        pickup: DipOdds {
+            from: (700e-12, 0.0),
+            to: (800e-12, 1.0),
+        },
+        ..inert()
+    }
+}
+
+/// The new tip is scanned again, and its fingerprint taken somewhere else
+/// if the band has room for that: beside one dip it has, beside five not.
+#[test]
+fn a_tip_that_changes_in_its_fingerprint_is_checked_again() {
+    a_tip_changes_in_its_fingerprint(picks_up(), true);
+    a_tip_changes_in_its_fingerprint(picks_up_deep(), false);
+}
+
+fn a_tip_changes_in_its_fingerprint(dips: DipRules, elsewhere: bool) {
+    let mut setup = with_fingerprint(dips);
+    // Overview, check, and then the fingerprint.
+    setup.scenario = setup.scenario.tip_change(2, 102, TipCondition::Oxygen);
+    let run = setup.run();
+    assert_eq!(run.end, Some(PickupEnd::Passed));
+    let again = [State::Check, State::Fingerprint];
+    assert!(
+        run.states.ends_with(&[again, again].concat()),
+        "{:?}",
+        run.states
+    );
+    let ends = run.log.custom::<rusty_tip::fingerprint::EndEvent>();
+    let ends: Vec<_> = ends.iter().map(|e| e.end).collect();
+    assert_eq!(ends, [FingerprintEnd::TipChange, FingerprintEnd::Repulsion]);
+    let [first, second] = &run.log.custom::<CloseUpEvent>()[..] else {
+        panic!("two close-ups");
+    };
+    let moved = (first.y_m - second.y_m).abs() > 1e-10;
+    assert_eq!(moved, elsewhere, "{first:?} {second:?}");
+}
+
+#[test]
+fn a_tip_that_changes_in_every_fingerprint_needs_tip_prep() {
+    let mut setup = with_fingerprint(picks_up());
+    setup.config.max_fingerprints = 1;
+    setup.scenario = setup.scenario.tip_change(2, 102, TipCondition::Oxygen);
+    let run = setup.run();
+    assert_eq!(run.end, Some(PickupEnd::Unstable));
+    assert!(PickupEnd::Unstable.needs_pulse());
+    assert_eq!(run.tip, Some(TipCondition::Damaged));
+}
+
+#[test]
+fn a_stop_request_in_the_fingerprint_closes_the_loop_before_the_withdraw() {
+    let mut setup = with_fingerprint(picks_up());
+    setup.stop_at_line = Some(120);
+    let run = setup.run();
+    assert_eq!(run.result.unwrap(), Outcome::StoppedByUser);
+    assert_eq!(run.end, None);
+    assert!(!run.obs.scan_running);
+    let back = run.obs.last_index("set_z_position");
+    let closed = run.obs.last_index("set_controller_enabled");
+    assert!(back < closed && closed < run.obs.last_index("withdraw"));
+    assert_eq!(run.obs.bias, -0.2);
+}
+
+#[test]
+fn a_close_up_too_short_for_the_fingerprint_is_refused() {
+    let mut setup = with_fingerprint(inert());
+    setup.config.close_up_height_m = 6e-9;
+    let error = setup.config.validate().unwrap_err();
+    assert!(error.contains("8.3 nm"), "{error}");
+}
+
+/// The deepest dip of a spot is the fifth, 4 nm along the band from the
+/// first. The close-up still has a stretch of the band no dip has marked.
+#[test]
+fn every_dip_of_a_spot_leaves_room_for_the_fingerprint() {
+    let run = with_fingerprint(picks_up_deep()).run();
+    assert_eq!(depths_pm(&run.obs), [400, 500, 600, 700, 800]);
+    assert_eq!(run.end, Some(PickupEnd::Passed));
+    assert_eq!(run.tip, Some(TipCondition::Oxygen));
+}
+
+/// The bands of the check scan are not found, so there is no place for it.
+#[test]
+fn a_tip_without_a_place_for_its_fingerprint_is_unverified() {
+    let mut setup = with_fingerprint(picks_up());
+    setup.finder = Box::new(FailsLater(Cell::new(false)));
+    let run = setup.run();
+    assert_eq!(run.end, Some(PickupEnd::Unverified));
+    // Finished all the same: the tip is left as it is.
+    assert_eq!(run.result.unwrap(), Outcome::Completed);
+    assert_eq!(run.tip, None, "nothing is claimed about it");
+    assert_eq!(run.obs.count("scan_action"), 2, "overview and check");
 }
