@@ -224,6 +224,7 @@ fn scan(
     };
     // Lines scanned, and how many of them before the last step was made.
     let (mut seen, mut at_limit) = (0, None);
+    let mut stepped_at = 0;
     let mut blind = 0;
     // How alike the oxygen and the copper lines were, line by line.
     let mut alike: Vec<f64> = Vec::new();
@@ -313,11 +314,15 @@ fn scan(
                 taken.end = FingerprintEnd::NoBand;
                 return Ok(taken);
             }
-            // Never nearer without the band in sight.
-            let rested = scanned.is_multiple_of(period);
+            // Never nearer without the band in sight, and slowly once the
+            // oxygen has begun to tell.
+            let telling = contrast.is_some_and(|c| c.grows_apart(config.metal_correlation));
+            let rest = if telling { config.rest_periods } else { 1 };
+            let rested = scanned.is_multiple_of(period) && scanned - stepped_at >= rest * period;
             if rested && in_sight && taken.depth_m < config.max_approach_m {
                 taken.depth_m = (taken.depth_m + config.step_m).min(config.max_approach_m);
                 rt.z()?.move_to(held_m + nearer * taken.depth_m)?;
+                stepped_at = scanned;
                 if taken.depth_m >= config.max_approach_m {
                     at_limit = Some(scanned);
                 }
