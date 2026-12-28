@@ -16,6 +16,7 @@ use rusty_tip::spm_error::SpmError;
 use serde::{Deserialize, Serialize};
 
 use super::{SetupCx, Tool};
+use crate::connection::ConnectionSettings;
 use crate::run_view::RunView;
 use crate::units::format_tick;
 use crate::widgets::{Palette, Y_AXIS_WIDTH, section, stat};
@@ -234,7 +235,7 @@ impl Tool for DriftTool {
         }
     }
 
-    fn job(&self) -> Result<Box<dyn Job>, String> {
+    fn job(&self, _: &Result<ConnectionSettings, String>) -> Result<Box<dyn Job>, String> {
         if self.z_name.trim().is_empty() {
             return Err("the Z signal name is empty".into());
         }

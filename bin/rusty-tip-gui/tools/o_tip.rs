@@ -118,6 +118,20 @@ impl OTipTool {
         Ok(config)
     }
 
+    /// What a file is written with and a run started with: the form, with
+    /// the Connection page's settings in its connection tables.
+    fn config(
+        &self,
+        connection: &Result<ConnectionSettings, String>,
+    ) -> Result<OTipConfig, String> {
+        let connection = connection
+            .as_ref()
+            .map_err(|e| format!("Fix the Connection page first: {e}"))?;
+        let mut config = self.parse()?;
+        set_connection(&mut config.app, connection);
+        Ok(config)
+    }
+
     /// Read the file into the form and offer its connection tables to the
     /// Connection page.
     fn load(&mut self, cx: &mut SetupCx<'_>) {
@@ -136,14 +150,8 @@ impl OTipTool {
     /// Write the file with the Connection page's settings in its
     /// connection tables, so the same file drives the CLI.
     fn save(&mut self, connection: &Result<ConnectionSettings, String>) {
-        let written = connection
-            .clone()
-            .map_err(|e| format!("Fix the Connection page first: {e}"))
-            .and_then(|connection| {
-                let mut config = self.parse()?;
-                set_connection(&mut config.app, &connection);
-                Ok(config)
-            })
+        let written = self
+            .config(connection)
             .and_then(|config| save_toml(&mut self.path, &config));
         self.message = Some(match written {
             Ok(()) => Note::ok(format!("Saved {}", self.path)),
@@ -351,8 +359,8 @@ impl Tool for OTipTool {
         });
     }
 
-    fn job(&self) -> Result<Box<dyn Job>, String> {
-        Ok(Box::new(OTipJob::new(self.parse()?)))
+    fn job(&self, connection: &Result<ConnectionSettings, String>) -> Result<Box<dyn Job>, String> {
+        Ok(Box::new(OTipJob::new(self.config(connection)?)))
     }
 
     fn panel(&mut self, ui: &mut egui::Ui, view: &RunView) {
@@ -1117,7 +1125,12 @@ mod tests {
         let config = tool.parse().unwrap();
         assert_eq!(serde_json::to_value(&config).unwrap(), before);
         assert!(config.pickup.fingerprint.is_some());
-        tool.job().unwrap();
+        assert!(tool.job(&Err("no page".into())).is_err());
+        let mut page = connection_of(&config.app);
+        page.presets_file = "page.toml".into();
+        tool.job(&Ok(page.clone())).unwrap();
+        let started = tool.config(&Ok(page)).unwrap();
+        assert_eq!(started.app.controllers.presets_file, "page.toml");
     }
 
     /// Every field the form names is one the config has.

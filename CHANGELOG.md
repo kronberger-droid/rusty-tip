@@ -163,6 +163,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Workbench: a run uses the Connection page's settings.**
+  The Z presets were listed from the page's preset file but applied from the one the loaded config names, so a run could fail or apply other gains under the same name.
+  The sample rate and the connection in the log's header were the loaded config's too.
 - **The mock's Z loop lands when it is closed far from the surface.**
   Up there its current was exactly zero, a log loop fell back to the difference to its setpoint, picoamperes, and stood still: with the landing gate of `configs/o_tip.toml`, the second landing of every calibrated approach on the session's mock waited out the 30 s of `landing_timeout_ms`.
   The loop's input counts as a millionth of the setpoint at least, the noise a real one reads.

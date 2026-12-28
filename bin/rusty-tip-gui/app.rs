@@ -290,7 +290,7 @@ impl WorkbenchApp {
 
     /// Start the tool's job from the Run tab.
     fn start(&mut self, tool: usize) {
-        let job = match self.tools[tool].job() {
+        let job = match self.tools[tool].job(&self.pane.form.settings()) {
             Ok(job) => job,
             Err(e) => {
                 self.message = Some(Note::err(format!("Cannot start: {e}")));
@@ -576,7 +576,7 @@ impl WorkbenchApp {
                         .min_size(egui::vec2(90.0, 30.0)),
                 )
                 .clicked();
-            self.tools[tool].run_controls(ui, view);
+            self.tools[tool].run_controls(ui, view, &self.pane.form.settings());
             ui.separator();
             let status = if owns { &self.status } else { &RunStatus::Idle };
             match status {

@@ -32,6 +32,7 @@ use rusty_tip::session::{Job, Readout};
 
 use super::operating_points::{PointsPage, scan_rows, value_text};
 use super::{SetupCx, Tool, load_toml, save_toml};
+use crate::connection::ConnectionSettings;
 use crate::form::{SchemaForm, number_field};
 use crate::run_view::RunView;
 use crate::units::{display_unit_for, format_si, number, prefix_scale};
@@ -675,7 +676,7 @@ impl Tool for ControllersTool {
         }
     }
 
-    fn job(&self) -> Result<Box<dyn Job>, String> {
+    fn job(&self, _: &Result<ConnectionSettings, String>) -> Result<Box<dyn Job>, String> {
         let profile = self.profile(true)?;
         if profile.controllers.is_empty() && profile.settings_file.is_none() {
             return Err("nothing differs from the last reading, and no settings file".into());
@@ -911,7 +912,7 @@ impl ControllersTool {
                 .on_disabled_hover_text("Connect first, and let any run finish")
                 .clicked()
             {
-                match self.job() {
+                match self.job(&cx.connection) {
                     Ok(job) => cx.run = Some(job),
                     Err(e) => self.message = Some(Note::err(e)),
                 }
@@ -1098,7 +1099,7 @@ mod tests {
         assert_eq!(tool.readings.len(), 2);
         assert_eq!(tool.edits[&ControllerId::Z]["setpoint"], 50e-12);
         assert!(
-            tool.job().is_err(),
+            tool.job(&Err(String::new())).is_err(),
             "nothing differs, so there is nothing to apply"
         );
 
@@ -1110,7 +1111,7 @@ mod tests {
             "only the Z-controller changed"
         );
         assert_eq!(profile.controllers[0].id, ControllerId::Z);
-        assert!(tool.job().is_ok());
+        assert!(tool.job(&Err(String::new())).is_ok());
 
         // The same events again are not taken twice; a new run's are.
         tool.take_readings(&view);

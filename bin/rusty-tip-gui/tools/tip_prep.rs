@@ -166,6 +166,17 @@ impl TipPrepTool {
         });
     }
 
+    /// What a file is written with and a run started with: the form, with
+    /// the Connection page's settings in its connection tables.
+    fn config(&self, connection: &Result<ConnectionSettings, String>) -> Result<AppConfig, String> {
+        let connection = connection
+            .as_ref()
+            .map_err(|e| format!("Fix the Connection page first: {e}"))?;
+        let mut config = self.parse()?;
+        set_connection(&mut config, connection);
+        Ok(config)
+    }
+
     /// Read the file into the form and offer its connection tables to the
     /// Connection page.
     fn load(&mut self, cx: &mut SetupCx<'_>) {
@@ -182,14 +193,8 @@ impl TipPrepTool {
     /// Write the file with the Connection page's settings in its
     /// connection tables, so the same file drives the CLI.
     fn save(&mut self, connection: &Result<ConnectionSettings, String>) {
-        let written = connection
-            .clone()
-            .map_err(|e| format!("Fix the Connection page first: {e}"))
-            .and_then(|connection| {
-                let mut config = self.parse()?;
-                set_connection(&mut config, &connection);
-                Ok(config)
-            })
+        let written = self
+            .config(connection)
             .and_then(|config| save_toml(&mut self.path, &config));
         self.message = Some(match written {
             Ok(()) => Note::ok(format!("Saved {}", self.path)),
@@ -211,8 +216,8 @@ impl TipPrepTool {
 
     /// Hand the Setup form to the running run, which takes it before its
     /// next cycle.
-    fn send_reload(&mut self) {
-        self.reload_note = match self.parse() {
+    fn send_reload(&mut self, connection: &Result<ConnectionSettings, String>) {
+        self.reload_note = match self.config(connection) {
             Ok(config) => {
                 self.reload.send(config);
                 None
@@ -223,7 +228,12 @@ impl TipPrepTool {
 
     /// The Apply to run button, for the row beside Start and Stop, and a
     /// word on what became of the last press.
-    fn render_apply(&mut self, ui: &mut egui::Ui, view: &RunView) {
+    fn render_apply(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &RunView,
+        connection: &Result<ConnectionSettings, String>,
+    ) {
         let live = self.reload.is_live();
         if ui
             .add_enabled(live, egui::Button::new("Apply to run"))
@@ -237,7 +247,7 @@ impl TipPrepTool {
             .on_disabled_hover_text("Only while a tip-prep run is going")
             .clicked()
         {
-            self.send_reload();
+            self.send_reload(connection);
         }
         if let Some(n) = &self.reload_note {
             ui.colored_label(ui.visuals().error_fg_color, "not sent")
@@ -473,8 +483,8 @@ impl Tool for TipPrepTool {
         });
     }
 
-    fn job(&self) -> Result<Box<dyn Job>, String> {
-        let config = self.parse()?;
+    fn job(&self, connection: &Result<ConnectionSettings, String>) -> Result<Box<dyn Job>, String> {
+        let config = self.config(connection)?;
         Ok(Box::new(TipPrepJob {
             config,
             reload: self.reload.clone(),
@@ -633,8 +643,13 @@ impl Tool for TipPrepTool {
             });
     }
 
-    fn run_controls(&mut self, ui: &mut egui::Ui, view: &RunView) {
-        self.render_apply(ui, view);
+    fn run_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &RunView,
+        connection: &Result<ConnectionSettings, String>,
+    ) {
+        self.render_apply(ui, view, connection);
     }
 
     fn prefs(&self) -> serde_json::Value {
@@ -956,6 +971,21 @@ mod tests {
         assert_eq!(connection_of(&written), settings);
         assert_eq!(written.nanonis.host_ip, "192.168.1.10");
         assert_eq!(written.tcp_channel_mapping.unwrap()[0].nanonis_index, 76);
+    }
+
+    /// The Z preset is picked from the page's file, so the run has to look
+    /// it up there and not in the one the form was loaded with.
+    #[test]
+    fn a_run_takes_its_connection_tables_from_the_page() {
+        let tool = TipPrepTool::default();
+        let mut page = connection_of(&AppConfig::default());
+        page.presets_file = "page.toml".into();
+        page.backend.sample_rate_hz = 500.0;
+        let job = tool.job(&Ok(page)).unwrap();
+        let config = job.header_config();
+        assert_eq!(config["controllers"]["presets_file"], "page.toml");
+        assert_eq!(config["data_acquisition"]["sample_rate"], 500);
+        assert!(tool.job(&Err("no page".into())).is_err());
     }
 
     #[test]
