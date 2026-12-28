@@ -2,6 +2,7 @@ pub mod cuox_mask;
 pub mod cuox_rows;
 pub mod fingerprint;
 pub mod rolling_ellipsoid;
+pub mod row_skew;
 pub mod rows;
 
 pub use cuox_mask::CuoxMaskFinder;
