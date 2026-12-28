@@ -29,8 +29,10 @@ use crate::spm_error::SpmError;
 #[serde(default, deny_unknown_fields)]
 pub struct StopConfig {
     /// Distance of two oxygen atoms along a row.
+    #[schemars(extend("x-unit" = "m", "x-display-unit" = "pm"))]
     pub along_row_m: f64,
     /// Distance between two rows.
+    #[schemars(extend("x-unit" = "m", "x-display-unit" = "pm"))]
     pub row_spacing_m: f64,
     /// Rows at each edge of the band whose profile is compared, fewer on a
     /// band too narrow for them.
@@ -39,9 +41,11 @@ pub struct StopConfig {
     /// copper. Below 0 it begins inside the band: the edge looks the same on
     /// all lines and pulls the correlation up, so without it the turn shows
     /// clearer, but weak rows are sooner taken for turned ones.
+    #[schemars(extend("x-unit" = "m", "x-display-unit" = "pm"))]
     pub past_edge_m: f64,
     /// Jump of the frequency shift on the bare copper from which the tip has
     /// changed. It has to stand out of the noise too.
+    #[schemars(extend("x-unit" = "Hz"))]
     pub min_tip_change_hz: f64,
 }
 

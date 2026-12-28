@@ -26,6 +26,8 @@ const TAIL_LINES: usize = 500;
 
 /// Custom events kept per kind, as rows; the oldest go first.
 const MAX_ROWS_PER_KIND: usize = 2_000;
+/// The same for a kind that carries an image.
+const MAX_IMAGE_ROWS: usize = 2;
 
 /// One numeric series, as `[time_s, value]` pairs in arrival order.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -133,9 +135,10 @@ impl RunView {
                     self.phases.push((t, phase.to_string()));
                 }
                 self.collect(&kind, &data, t);
+                let keep = rows_kept(&kind);
                 let rows = self.custom.entry(kind).or_default();
                 rows.push((t, data));
-                trim_front(rows, MAX_ROWS_PER_KIND);
+                trim_front(rows, keep);
             }
         }
     }
@@ -279,6 +282,16 @@ fn summarize(t: f64, body: &Body) -> String {
 
 /// Drop the oldest tenth once `v` grows past `cap`, so a full buffer does
 /// not shift on every push.
+/// How many rows of a kind are kept. An image is megabytes as JSON, and a
+/// panel shows the latest only.
+fn rows_kept(kind: &str) -> usize {
+    if kind.ends_with("/image") {
+        MAX_IMAGE_ROWS
+    } else {
+        MAX_ROWS_PER_KIND
+    }
+}
+
 fn trim_front<T>(v: &mut Vec<T>, cap: usize) {
     if v.len() > cap {
         let excess = v.len() - cap + cap / 10;

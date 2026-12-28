@@ -13,16 +13,20 @@ use crate::fingerprint::FingerprintConfig;
 #[serde(default, deny_unknown_fields)]
 pub struct PickupConfig {
     /// Bias for the scans and the dips.
+    #[schemars(extend("x-unit" = "V"))]
     pub bias_v: f64,
     /// Current the Z loop holds for the scans and the dips.
+    #[schemars(extend("x-unit" = "A"))]
     pub z_setpoint_a: f64,
     /// Width and height of the scans.
+    #[schemars(extend("x-unit" = "m"))]
     pub scan_size_m: f64,
     /// Pixels in a line and lines in a scan.
     pub scan_pixels: u16,
     /// Speed along the lines of the scans, in m/s both ways. Unset, the one
     /// the controller is set to.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-unit" = "m/s"))]
     pub scan_speed_m_s: Option<f64>,
     /// Coarse steps in X and Y to a new area.
     pub area_steps: [i16; 2],
@@ -34,32 +38,43 @@ pub struct PickupConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_spots: Option<usize>,
     /// How far the tip backs off before it plunges.
+    #[schemars(extend("x-unit" = "m", "x-display-unit" = "pm"))]
     pub retract_m: f64,
     /// Depth of the first dip at a spot.
+    #[schemars(extend("x-unit" = "m", "x-display-unit" = "pm"))]
     pub first_depth_m: f64,
     /// How much deeper every next one goes.
+    #[schemars(extend("x-unit" = "m", "x-display-unit" = "pm"))]
     pub deeper_by_m: f64,
     /// Depth no dip goes past. `max_dip_m` of the limits file has to allow
     /// it.
+    #[schemars(extend("x-unit" = "m", "x-display-unit" = "pm"))]
     pub max_depth_m: f64,
     /// How far along the band every next dip at a spot moves, away from the
     /// mark of the one before. 0 dips into that mark.
+    #[schemars(extend("x-unit" = "m"))]
     pub step_along_m: f64,
     /// Time for each of the two Z ramps of a dip.
+    #[schemars(extend("x-unit" = "ms"))]
     pub ramp_ms: u64,
     /// Wait after moving to a spot and after a dip, before the frequency
     /// shift is read.
+    #[schemars(extend("x-unit" = "ms"))]
     pub settle_ms: u64,
     /// Change of the frequency shift from which a dip has done something to
     /// the tip, between the nearest of two readings before and two after.
+    #[schemars(extend("x-unit" = "Hz"))]
     pub min_change_hz: f64,
     /// Mean frequency shift of a scan, lowest and highest, for a tip that
     /// survived. Wide on purpose.
+    #[schemars(extend("x-unit" = "Hz"))]
     pub freq_shift_bounds: [f64; 2],
     /// Length of the close-up along the rows. Its width is that of the band
     /// and a margin to either side.
+    #[schemars(extend("x-unit" = "m"))]
     pub close_up_height_m: f64,
     /// Bare surface to either side of the band in the close-up.
+    #[schemars(extend("x-unit" = "m"))]
     pub close_up_margin_m: f64,
     /// How to take a fingerprint of a tip the check passed, in that close-up
     /// and with the tip still landed. Unset, none is taken and the place for
@@ -71,6 +86,7 @@ pub struct PickupConfig {
     pub max_fingerprints: usize,
     /// Time limit for the run. Unset, there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-unit" = "s"))]
     pub max_duration_secs: Option<u64>,
 }
 

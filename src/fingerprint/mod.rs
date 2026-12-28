@@ -37,7 +37,9 @@ const STOP_PERIODS: usize = 3;
 pub struct FingerprintConfig {
     /// Bias and current the Z loop holds before it is let go. Only the
     /// [`Fingerprint`] routine sets them; [`take`] goes by what is set.
+    #[schemars(extend("x-unit" = "V"))]
     pub bias_v: f64,
+    #[schemars(extend("x-unit" = "A"))]
     pub z_setpoint_a: f64,
     /// Bias while the loop is off, near zero unless told otherwise. Unset,
     /// the one the loop had. The tip comes several hundred pm nearer than the
@@ -45,18 +47,24 @@ pub struct FingerprintConfig {
     /// preamplifier cannot take. Best would be the bias the least current
     /// flows at on this surface, which nothing finds yet.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-unit" = "V"))]
     pub scan_bias_v: Option<f64>,
     /// Distance between two pixels and between two lines.
+    #[schemars(extend("x-unit" = "m", "x-display-unit" = "pm"))]
     pub pixel_m: f64,
     /// Speed along the lines, in m/s both ways. Unset, the one the
     /// controller is set to.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-unit" = "m/s"))]
     pub scan_speed_m_s: Option<f64>,
     /// Wait over the bare Cu before the loop is let go.
+    #[schemars(extend("x-unit" = "ms"))]
     pub settle_ms: u64,
     /// How much nearer the tip goes after every period along the rows.
+    #[schemars(extend("x-unit" = "m", "x-display-unit" = "pm"))]
     pub step_m: f64,
     /// The nearest it goes. `max_dip_m` of the limits file has to allow it.
+    #[schemars(extend("x-unit" = "m", "x-display-unit" = "pm"))]
     pub max_approach_m: f64,
     /// Periods along the rows without a band in sight after which it gives
     /// up.
@@ -69,6 +77,7 @@ pub struct FingerprintConfig {
     /// Frequency shift on the bare Cu below which it gives up. Unset, there
     /// is no such limit.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-unit" = "Hz"))]
     pub min_bare_shift_hz: Option<f64>,
     /// When to stop.
     pub stop: StopConfig,
@@ -170,8 +179,11 @@ impl FingerprintEnd {
 /// One line, both directions, as it was judged.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct LineEvent {
-    /// In the order scanned, from 0.
+    /// In the order scanned, from 0: the scan runs up, so from the bottom
+    /// of the frame.
     pub line: usize,
+    /// How many lines the scan has.
+    pub of: usize,
     /// How far past the height the loop held the tip was told to be.
     pub depth_m: f64,
     /// Mean frequency shift at both ends of the line, in Hz.
@@ -179,6 +191,9 @@ pub struct LineEvent {
     /// Correlation of the profiles across the rows on the oxygen and on the
     /// copper lines. Missing while no band shows.
     pub correlation: Option<f64>,
+    /// The line itself: the frequency shift in Hz, the mean of both
+    /// directions, from the left of the frame.
+    pub shift_hz: Vec<f32>,
 }
 
 impl LogEvent for LineEvent {
