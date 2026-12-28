@@ -48,11 +48,13 @@ max_duration_secs = 43200
 bias_v = -0.2
 z_setpoint_a = 100e-12
 
-# Scan to find the rows on, and to check the tip on
-scan_size_m = 20e-9
-scan_pixels = 256
+# Scan to find the rows on, and to check the tip on. The dips of one spot and the
+# fingerprint after them need 22.6 nm of one band. In a smaller scan the
+# fingerprint needs a second band, and without one the tip stays unverified.
+scan_size_m = 25e-9
+scan_pixels = 320
 # Speed along the lines (in m/s), the one set in Nanonis if not given. At 5 nm/s
-# a scan of this size takes 34 minutes, and there are two or more in a round.
+# a scan of this size takes 53 minutes, and there are two or more in a round.
 # scan_speed_m_s = 50e-9
 
 # A dip goes this far past the height the loop holds. Every miss goes deeper,
