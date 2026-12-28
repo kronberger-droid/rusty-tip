@@ -47,7 +47,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   If no shift comes back it withdraws and restarts the PLL's loops; the run ends only if that does not help either.
   `[tip_prep.contact_guard]` sets the numbers, and `enabled = false` goes back to a frozen reading ending the run.
   Each contact is logged as `tip_prep/contact`.
-  Tested on the mock only: `PLL.FreqRangeGet` has not been checked to be the limit to either side.
+  Tested on the mock only.
 - **The mock's Z loop opens on a withdraw and on going home**, and `go_z_home` moves the tip by what `set_z_home` set.
 - **The state of the tip is followed through a run.**
   `GuardedController` wraps any controller and remembers what the commands did: approaching, engaged, homed or withdrawn, the last height under feedback, suspected contact, the tip's condition.
@@ -113,6 +113,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Nanonis: a scan speed is put back as it was.**
+  "Keep constant" is numbered one higher for setting than for reading, and the value read was sent back as it is, so a "time per line" became "linear speed" and a "linear speed" was not restored at all.
+  This hit the stability sweep, the pickup and saved operating points.
+- **Nanonis: the PLL's limit is half of what `PLL.FreqRangeGet` reads.**
+  That is the whole width, so a frequency shift at the limit did not count as contact unless it was frozen.
 - **The withdraw at the end of a run works after a lost connection.**
   The reconnect before it reported success while Nanonis still held the old connection, and the withdraw then failed.
   It now waits for Nanonis to let go, up to the connect timeout (via `nanonis-rs` 0.6.0).

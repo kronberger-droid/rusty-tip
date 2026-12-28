@@ -88,7 +88,6 @@ Safe Tip during the run and a lower landing setpoint are config options, off unt
   Assumed: + is away from the surface and - toward it, as the mock has it, with a config option for a machine that differs.
   The lab notes of October say the opposite, so watch Z in the first approach: the step home (50 nm) has to retract.
   The dip depth, the step home and backing off from contact go by that option.
-- Whether `PLL.FreqRangeGet` is the range to either side; railed readings sat at ±76.29 Hz.
 - Why Safe Tip trips when landing at 100 pA.
 
 Frames from the lab stay out of this repository, which is public.

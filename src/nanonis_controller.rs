@@ -1205,7 +1205,7 @@ impl SpmController for NanonisController {
     }
 
     fn scan_speed_set(&mut self, config: ScanConfig) -> Result<()> {
-        Ok(self.client.scan_config_set(config)?)
+        Ok(self.client.scan_config_set(as_set(config))?)
     }
 
     fn scan_frame_get(&mut self) -> Result<ScanFrame> {
@@ -1344,10 +1344,11 @@ impl SpmController for NanonisController {
         Ok(self.client.pll_freq_shift_auto_center(1)?)
     }
 
-    /// `PLL.FreqRangeGet`, taken as the range to either side of the centre.
-    /// Not checked against an instrument yet.
+    /// Half of `PLL.FreqRangeGet`, which is the whole width: it reads
+    /// 152.59 Hz on the demo, and shifts at the limit read ±76.29 Hz on the
+    /// instrument.
     fn pll_limit_hz(&mut self) -> Result<f64> {
-        Ok(f64::from(self.client.pll_freq_range_get(1)?))
+        Ok(f64::from(self.client.pll_freq_range_get(1)?) / 2.0)
     }
 
     // -- Safe Tip --
@@ -1618,9 +1619,34 @@ fn push_frame(data: &[f32], positions: &[usize], columns: &mut [Vec<f32>]) -> bo
     true
 }
 
+/// A scan speed the way `Scan.SpeedSet` wants it. It numbers what to keep
+/// constant one higher than `Scan.SpeedGet`, since its 0 means no change;
+/// checked on the demo.
+fn as_set(config: ScanConfig) -> ScanConfig {
+    ScanConfig {
+        keep_parameter_constant: config.keep_parameter_constant + 1,
+        ..config
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sent back as read, "time per line" (1) would set "linear speed".
+    #[test]
+    fn a_scan_speed_is_sent_in_the_numbering_of_the_set_command() {
+        let read = |keep| ScanConfig {
+            forward_linear_speed_m_s: 5e-9,
+            backward_linear_speed_m_s: 5e-9,
+            forward_time_per_line_s: 1.0,
+            backward_time_per_line_s: 1.0,
+            keep_parameter_constant: keep,
+            speed_ratio: 1.0,
+        };
+        assert_eq!(as_set(read(0)).keep_parameter_constant, 1);
+        assert_eq!(as_set(read(1)).keep_parameter_constant, 2);
+    }
 
     /// Columns follow frame position, not signal index, and times count
     /// back from the snapshot so the newest sample sits at zero.
