@@ -1,3 +1,4 @@
+use std::panic::{self, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
 use crate::action::{Action, ActionContext, ActionOutput, run_action};
@@ -7,9 +8,9 @@ use crate::shutdown::ShutdownFlag;
 use crate::spm_controller::{Capability, SpmController};
 use crate::spm_error::SpmError;
 
-use super::Outcome;
 use super::events::CleanupFailedEvent;
 use super::subsystems::{Bias, Drift, Motor, MultiPass, Presets, Scan, Signals, Tip, ZCtrl};
+use super::{Outcome, panic_message};
 
 /// `Unsupported` unless the controller has `cap`.
 pub(crate) fn require(controller: &dyn SpmController, cap: Capability) -> Result<(), SpmError> {
@@ -176,29 +177,44 @@ impl<'a> Rt<'a> {
     /// propagated. Cleanup that should be best-effort only (log, don't fail
     /// the run) handles its own errors and returns `Ok(())`.
     ///
-    /// `cleanup` runs when `body` returns, not when it unwinds: a panic
-    /// inside `body` skips it. [`run_routine`] catches panics at the top
-    /// level so the tip is still withdrawn.
-    ///
-    /// [`run_routine`]: super::run_routine
+    /// A panic in `body` is raised again after `cleanup`. A connection that
+    /// `body` lost is opened again before it, since every command of the
+    /// cleanup would be refused otherwise.
     pub fn guarded<T>(
         &mut self,
         body: impl FnOnce(&mut Rt<'a>) -> Result<T, SpmError>,
         cleanup: impl FnOnce(&mut Rt<'a>) -> Result<(), SpmError>,
     ) -> Result<T, SpmError> {
-        let result = body(self);
-        match (result, cleanup(self)) {
-            (Ok(value), Ok(())) => Ok(value),
-            (Ok(_), Err(cleanup_err)) => Err(cleanup_err),
-            (Err(body_err), Ok(())) => Err(body_err),
-            (Err(body_err), Err(cleanup_err)) => {
-                log::error!("Cleanup after a failure also failed: {}", cleanup_err);
-                self.events.emit(Event::typed(&CleanupFailedEvent {
-                    body_error: body_err.to_string(),
-                    cleanup_error: cleanup_err.to_string(),
-                }));
-                Err(body_err)
-            }
+        // Nothing looks at what a panic left half done but the cleanup,
+        // which puts the hardware back.
+        let caught = panic::catch_unwind(AssertUnwindSafe(|| body(self)));
+        self.reconnect_if_lost();
+        let cleaned = cleanup(self);
+        let body_error = match &caught {
+            Ok(Ok(_)) => None,
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(payload) => Some(panic_message(&**payload)),
+        };
+        if let (Some(body_error), Err(cleanup_err)) = (body_error, &cleaned) {
+            log::error!("Cleanup after a failure also failed: {cleanup_err}");
+            self.events.emit(Event::typed(&CleanupFailedEvent {
+                body_error,
+                cleanup_error: cleanup_err.to_string(),
+            }));
+        }
+        let value = caught.unwrap_or_else(|payload| panic::resume_unwind(payload))?;
+        cleaned.map(|()| value)
+    }
+
+    /// One reconnect if the connection is lost, for a cleanup. An I/O error
+    /// leaves the client refusing every command.
+    pub(super) fn reconnect_if_lost(&mut self) {
+        if self.controller.is_connected() {
+            return;
+        }
+        match self.controller.reconnect() {
+            Ok(()) => log::warn!("Reconnected for cleanup after a lost connection"),
+            Err(e) => log::warn!("Cleanup reconnect failed: {e}"),
         }
     }
 
