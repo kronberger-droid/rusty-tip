@@ -104,6 +104,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `run_finished` is written by `Session::run` and `run_tip_prep`; a program that calls `run_routine` itself emits `Event::run_finished` at its end.
 - **Breaking (library):** `MachineState::contact_suspected` is now `contact`, a `Contact`, which tells "not checked" from "cannot tell".
   `Feedback::On` carries nothing any more: what the loop regulates on and its setpoint are `loop_input` and `z_setpoint`, known with the loop off too.
+- **Breaking (library):** `nanonis-rs` 0.5 to 0.6, whose types this library re-exports.
+  Commands with arguments no longer lose about 40 ms each to a delayed acknowledgement.
 
 ### Removed
 
@@ -119,6 +121,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   This hit the stability sweep, the pickup and saved operating points.
 - **Nanonis: the PLL's limit is half of what `PLL.FreqRangeGet` reads.**
   That is the whole width, so a frequency shift at the limit did not count as contact unless it was frozen.
+- **The withdraw at the end of a run works after a lost connection.**
+  The reconnect before it reported success while Nanonis still held the old connection, and the withdraw then failed.
+  It now waits for Nanonis to let go, up to the connect timeout (via `nanonis-rs` 0.6.0).
+- PLL gains that cannot be read are an error instead of zeros (via `nanonis-rs` 0.6.0).
 - **The step home retracts where Z grows toward the surface too.**
   With `z_toward_surface = "increasing"` it was still +50 nm, which on such a machine goes into the surface, and the guard took it for backing off.
   The same goes for backing off from contact.
