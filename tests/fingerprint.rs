@@ -407,7 +407,7 @@ fn a_frame_turned_a_little_against_the_rows_ends_the_same_a_little_later() {
         let turned = |tip, contrast, seed| {
             let mut setup = Setup::new(tip, contrast);
             setup.seed = seed;
-            setup.frame = ScanFrame::new(Position::new(0.0, 0.0), 7e-9, 8.4e-9, angle);
+            setup.frame = ScanFrame::new(Position::new(0.0, 0.0), 7e-9, 16.3e-9, angle);
             let run = setup.run();
             let turn_m = run.obs.tip_look.unwrap().turn_depth_m;
             let past_pm = turn_m.map(|turn_m| (run.taken.unwrap().depth_m - turn_m) * 1e12);
