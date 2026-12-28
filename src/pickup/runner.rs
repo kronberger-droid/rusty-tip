@@ -75,6 +75,8 @@ pub struct Pickup<'a> {
     fingerprint: Option<Taken>,
     /// Whether the next run moves on before its first scan.
     new_area_first: bool,
+    /// The latest scan: its frame and its heights, rows from the top.
+    scanned: Option<(ScanFrame, Vec<Vec<f32>>)>,
 }
 
 impl<'a> Pickup<'a> {
@@ -100,6 +102,7 @@ impl<'a> Pickup<'a> {
             fingerprints: 0,
             fingerprint: None,
             new_area_first: false,
+            scanned: None,
             config,
             signals,
             finder,
@@ -142,10 +145,7 @@ impl<'a> Pickup<'a> {
             peak_bias_v: config.bias_v,
         })?;
         match &config.fingerprint {
-            Some(fingerprint) => controller.within_limits(Command::Dip {
-                depth_m: fingerprint.max_approach_m,
-                peak_bias_v: config.bias_v,
-            }),
+            Some(fingerprint) => fingerprint::check_limits(fingerprint, controller),
             None => Ok(()),
         }
     }
@@ -247,7 +247,7 @@ impl<'a> Pickup<'a> {
                 if self.contact(rt, hz, false) {
                     return Ok(Seen::Contact);
                 }
-                let found = self.find_bands(rt)?;
+                let found = self.find_bands()?;
                 // A fingerprint needs a stretch no dip has marked, with a
                 // bit to spare over the distance it keeps.
                 let keep_free_m = match self.config.fingerprint {
@@ -302,24 +302,22 @@ impl<'a> Pickup<'a> {
                 Ok(Seen::Fingerprint {
                     end: taken.end,
                     taken: self.fingerprints,
-                    reached: taken.depth_m > config.max_approach_m - config.step_m / 2.0,
+                    reached: taken.reached,
                 })
             }
         }
     }
 
     /// The bands in the latest scan.
-    fn find_bands(&self, rt: &mut Rt) -> Result<Found, SpmError> {
-        let mut z = rt.scan()?.grab(self.signals.z, true)?;
-        // Upside down, the Cu between two bands would look like one.
-        if rt.controller().toward() == TowardSurface::Increasing {
-            z.iter_mut().flatten().for_each(|z| *z = -*z);
-        }
-        let frame = rt.scan()?.frame()?;
+    fn find_bands(&self) -> Result<Found, SpmError> {
+        let Some((frame, z)) = &self.scanned else {
+            return Err(SpmError::Workflow("no scan to find bands in".into()));
+        };
+        let frame = *frame;
         let pixels = (z.first().map_or(0, Vec::len), z.len());
         let m_per_px = f64::from(frame.width_m) / pixels.0.max(1) as f64;
         Ok(Found {
-            bands: self.finder.find(&z, m_per_px)?,
+            bands: self.finder.find(z, m_per_px)?,
             frame,
             pixels,
         })
@@ -328,7 +326,7 @@ impl<'a> Pickup<'a> {
     /// Say where the close-up belongs, going by the check scan: it has the
     /// least drift since.
     fn place_close_up(&self, rt: &mut Rt) -> Result<Option<ScanFrame>, SpmError> {
-        let found = self.find_bands(rt)?;
+        let found = self.find_bands()?;
         let want = CloseUp {
             height_m: self.config.close_up_height_m,
             margin_m: self.config.close_up_margin_m,
@@ -443,7 +441,7 @@ impl<'a> Pickup<'a> {
 
     /// One scan with the loop closed, `check` if it is the one after a dip.
     /// Returns its mean frequency shift.
-    fn scan(&self, rt: &mut Rt, check: bool) -> Result<f64, SpmError> {
+    fn scan(&mut self, rt: &mut Rt, check: bool) -> Result<f64, SpmError> {
         rt.scan()?.run_once(ScanDirectionParam::Down)?;
         let mean_hz = mean(&rt.scan()?.grab(self.signals.freq_shift, true)?);
         rt.emit(Event::typed(&ScanEvent {
@@ -451,10 +449,12 @@ impl<'a> Pickup<'a> {
         }));
         let frame = rt.scan()?.frame()?;
         let mut z_m = rt.scan()?.grab(self.signals.z, true)?;
-        // Heights, whichever way Z counts.
+        // Heights, whichever way Z counts: upside down, the Cu between two
+        // bands would look like one.
         if rt.controller().toward() == TowardSurface::Increasing {
             z_m.iter_mut().flatten().for_each(|z| *z = -*z);
         }
+        self.scanned = Some((frame, z_m.clone()));
         rt.emit(Event::typed(&ImageEvent {
             check,
             width_m: frame.width_m.into(),

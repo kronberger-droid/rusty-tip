@@ -758,6 +758,11 @@ impl SurfaceSim {
         }
     }
 
+    /// Whether a scan has been started, finished or not.
+    pub fn has_scanned(&self) -> bool {
+        self.scan.is_some()
+    }
+
     /// The pixels of a channel and whether the scan goes up, or `None` if
     /// `buffer` does not record it.
     pub fn pixels(

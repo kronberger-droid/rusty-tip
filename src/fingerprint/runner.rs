@@ -5,12 +5,14 @@ use std::time::Duration;
 
 use nanonis_rs::scan::{ScanFrame, ScanPropsBuilder};
 
-use super::{EndEvent, FingerprintConfig, FingerprintEnd, LineEvent, WARM_UP_PERIODS};
+use super::{
+    EndEvent, FingerprintConfig, FingerprintEnd, LineEvent, STOP_PERIODS, WARM_UP_PERIODS,
+};
 use crate::action::scan::ScanDirectionParam;
 use crate::analyzer::fingerprint::{Stop, StopCheck};
 use crate::config::AppConfig;
 use crate::event::Event;
-use crate::guarded::ShiftJudge;
+use crate::guarded::{GuardedController, ShiftJudge};
 use crate::line_reader::{LineReader, ScanLine};
 use crate::machine_state::{Command, Requirement, TipCondition};
 use crate::pickup::{PickupSignals, on_sample};
@@ -29,13 +31,19 @@ pub struct Taken {
     pub line: Option<usize>,
     /// How far past the height the loop held the tip was then.
     pub depth_m: f64,
+    /// Whether the whole approach was made and the tip watched there for
+    /// as long as a stop takes. Without that, no stop says nothing.
+    pub reached: bool,
 }
 
 /// Whether the controller's limits allow what a fingerprint is set to do.
-pub(crate) fn check_limits(config: &FingerprintConfig, rt: &mut Rt) -> Result<(), SpmError> {
+pub(crate) fn check_limits(
+    config: &FingerprintConfig,
+    controller: &GuardedController,
+) -> Result<(), SpmError> {
     // The bias of the scan is asked for when it is set, with the loop off:
     // asked now, a loop on current would refuse one near zero.
-    rt.controller().within_limits(Command::Dip {
+    controller.within_limits(Command::Dip {
         depth_m: config.max_approach_m,
         peak_bias_v: config.scan_bias_v.unwrap_or(config.bias_v),
     })
@@ -50,7 +58,7 @@ pub fn take(
     frame: ScanFrame,
 ) -> Result<Taken, SpmError> {
     config.validate().map_err(SpmError::Workflow)?;
-    check_limits(config, rt)?;
+    check_limits(config, rt.controller())?;
     let size = |m: f32| (f64::from(m) / config.pixel_m).round() as i32;
     let (pixels, lines) = (size(frame.width_m), size(frame.height_m));
     let needed = config.frame_height_m();
@@ -64,9 +72,7 @@ pub fn take(
             f64::from(frame.height_m) * 1e9,
         )));
     }
-    let channels = [signals.freq_shift, signals.z].map(named);
-    let [shift, z] = channels;
-    let (shift, z) = (shift?, z?);
+    let (shift, z) = (named(signals.freq_shift)?, named(signals.z)?);
     let judge = ShiftJudge::read(rt.controller())?;
 
     // The operator's, put back afterwards.
@@ -108,10 +114,13 @@ pub fn take(
                     end: FingerprintEnd::Contact,
                     line: None,
                     depth_m: 0.0,
+                    reached: false,
                 });
             }
-            rt.z()?.feedback(false)?;
+            // Read first: once the loop is let go, the way back has to be
+            // known whatever fails.
             let held = rt.z()?.position()?;
+            rt.z()?.feedback(false)?;
             held_m.set(Some(held));
             if let Some(volts) = config.scan_bias_v {
                 rt.bias()?.set(volts)?;
@@ -200,7 +209,7 @@ fn scan(
         (context.pixel_m, context.line_spacing_m, context.lines)
     };
     let mut check = StopCheck::new(config.stop, pixel_m, line_m)?;
-    let period = (config.stop.along_row_m / line_m).round() as usize;
+    let period = check.period();
     // How much Z rises for a step toward the surface.
     let nearer = rt.controller().toward().nearer_by(1.0);
 
@@ -211,7 +220,10 @@ fn scan(
         end: FingerprintEnd::NoStop,
         line: None,
         depth_m: 0.0,
+        reached: false,
     };
+    // Lines scanned, and how many of them before the last step was made.
+    let (mut seen, mut at_limit) = (0, None);
     let mut blind = 0;
     // How alike the oxygen and the copper lines were, line by line.
     let mut alike: Vec<f64> = Vec::new();
@@ -224,6 +236,7 @@ fn scan(
             if alike[last..].iter().any(|c| *c < config.metal_correlation) {
                 taken.end = FingerprintEnd::Turning;
             }
+            taken.reached = at_limit.is_some_and(|at: usize| seen - at >= STOP_PERIODS * period);
             return Ok(taken);
         };
         for line in lines {
@@ -291,6 +304,7 @@ fn scan(
             }
 
             let scanned = line.index + 1;
+            seen = scanned;
             if scanned < WARM_UP_PERIODS * period {
                 continue;
             }
@@ -304,6 +318,9 @@ fn scan(
             if rested && in_sight && taken.depth_m < config.max_approach_m {
                 taken.depth_m = (taken.depth_m + config.step_m).min(config.max_approach_m);
                 rt.z()?.move_to(held_m + nearer * taken.depth_m)?;
+                if taken.depth_m >= config.max_approach_m {
+                    at_limit = Some(scanned);
+                }
             }
         }
     }
@@ -380,7 +397,7 @@ impl Routine for Fingerprint {
 
     fn run(&mut self, rt: &mut Rt) -> Result<Outcome, SpmError> {
         self.taken = None;
-        check_limits(&self.config, rt)?;
+        check_limits(&self.config, rt.controller())?;
         rt.bias()?.set(self.config.bias_v)?;
         rt.z()?.set_setpoint(self.config.z_setpoint_a)?;
         rt.z()?

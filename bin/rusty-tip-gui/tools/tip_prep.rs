@@ -92,7 +92,7 @@ const MARKER_RADIUS: f32 = 2.5;
 /// the CLI reads. Not drawn here; the connection tables are written from
 /// the page on save and offered to the page on load, `console` is kept as
 /// the file had it.
-const CONNECTION_SECTIONS: &[&str] = &[
+pub(super) const CONNECTION_SECTIONS: &[&str] = &[
     "nanonis",
     "safety",
     "data_acquisition",

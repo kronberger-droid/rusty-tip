@@ -127,16 +127,13 @@ fn run_on(mock: MockController, config: OTipConfig, finder: Box<Fixed>) -> Run {
 
 /// Asks for a stop once the job is done with this tip.
 struct StopAfter {
-    tip: u64,
+    tip: usize,
     shutdown: ShutdownFlag,
 }
 
 impl Observer for StopAfter {
     fn on_event(&self, event: &Event) {
-        if let Event::Custom { kind, data, .. } = event
-            && kind == "o_tip/tip"
-            && data["tip"].as_u64() == Some(self.tip)
-        {
+        if (event.read::<TipEvent>()).is_some_and(|made| made.tip == self.tip) {
             self.shutdown.request();
         }
     }
@@ -146,7 +143,7 @@ fn run_until(
     mut mock: MockController,
     config: OTipConfig,
     finder: Box<Fixed>,
-    stop_after_tip: Option<u64>,
+    stop_after_tip: Option<usize>,
 ) -> Run {
     let obs = mock.observations();
     let registry = SignalRegistry::from_controller(&mut mock).unwrap();

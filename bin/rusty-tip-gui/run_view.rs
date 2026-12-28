@@ -14,7 +14,10 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use rusty_tip::event::Event;
+use rusty_tip::experiment_log::LogEvent;
 use rusty_tip::experiment_log::reader::{Body, Header, Record};
+use rusty_tip::fingerprint::LineEvent;
+use rusty_tip::pickup::ImageEvent;
 
 use crate::units::number;
 
@@ -26,8 +29,9 @@ const TAIL_LINES: usize = 500;
 
 /// Custom events kept per kind, as rows; the oldest go first.
 const MAX_ROWS_PER_KIND: usize = 2_000;
-/// The same for a kind that carries an image.
-const MAX_IMAGE_ROWS: usize = 2;
+/// The same for the kinds that carry pixels: megabytes as JSON, where a
+/// panel shows the latest scan and the latest fingerprint only.
+const PIXEL_ROWS: &[(&str, usize)] = &[(ImageEvent::KIND, 2), (LineEvent::KIND, 1_024)];
 
 /// One numeric series, as `[time_s, value]` pairs in arrival order.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -280,18 +284,14 @@ fn summarize(t: f64, body: &Body) -> String {
     format!("{t:8.1}s  {what}")
 }
 
-/// Drop the oldest tenth once `v` grows past `cap`, so a full buffer does
-/// not shift on every push.
-/// How many rows of a kind are kept. An image is megabytes as JSON, and a
-/// panel shows the latest only.
+/// How many rows of a kind are kept.
 fn rows_kept(kind: &str) -> usize {
-    if kind.ends_with("/image") {
-        MAX_IMAGE_ROWS
-    } else {
-        MAX_ROWS_PER_KIND
-    }
+    let pixels = PIXEL_ROWS.iter().find(|(of, _)| *of == kind);
+    pixels.map_or(MAX_ROWS_PER_KIND, |(_, rows)| *rows)
 }
 
+/// Drop the oldest tenth once `v` grows past `cap`, so a full buffer does
+/// not shift on every push.
 fn trim_front<T>(v: &mut Vec<T>, cap: usize) {
     if v.len() > cap {
         let excess = v.len() - cap + cap / 10;

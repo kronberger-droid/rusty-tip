@@ -199,7 +199,7 @@ fn run(cli: &Cli, request: Request) -> Reply {
 /// goes before the config's limits file.
 fn connect(cli: &Cli, presets: bool, limits: Option<&Path>) -> Result<Session, Reply> {
     let backend = if cli.mock {
-        Backend::Mock
+        Backend::mock()
     } else if let Some(path) = &cli.config {
         let config = load_config(path)
             .map_err(|e| Reply::err(ErrorKind::BadRequest, format!("{}: {e}", path.display())))?;

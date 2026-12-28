@@ -11,31 +11,18 @@ use eframe::egui;
 
 use rusty_tip::experiment_log::LogEvent;
 use rusty_tip::fingerprint::{EndEvent as FingerprintEndEvent, FingerprintConfig, LineEvent};
-use rusty_tip::o_tip::{OTipConfig, OTipJob, TipEvent};
-use rusty_tip::pickup::{
-    CloseUpEvent, EndEvent as PickupEndEvent, ImageEvent, PickupEnd, StateEvent,
-};
+use rusty_tip::o_tip::{OTipConfig, OTipJob, Tally, TipEvent};
+use rusty_tip::pickup::{CloseUpEvent, EndEvent as PickupEndEvent, ImageEvent, StateEvent};
 use rusty_tip::routine::FinishedEvent;
 use rusty_tip::session::Job;
 
-use super::tip_prep::{ZPresetPick, connection_of, set_connection};
+use super::tip_prep::{CONNECTION_SECTIONS, ZPresetPick, connection_of, set_connection};
 use super::{SetupCx, Tool, load_toml, save_toml};
 use crate::connection::ConnectionSettings;
 use crate::form::SchemaForm;
 use crate::run_view::RunView;
 use crate::units::format_si;
 use crate::widgets::{Note, Palette, note, path_field, section, stat};
-
-/// The config tables the Connection page owns, plus `console`, which only
-/// the CLI reads. As in tip prep.
-const CONNECTION_SECTIONS: &[&str] = &[
-    "nanonis",
-    "safety",
-    "data_acquisition",
-    "experiment_logging",
-    "console",
-    "tcp_channel_mapping",
-];
 
 /// What an operator sets for a run, by what it is for, in order.
 const SECTIONS: &[(&str, &[&str])] = &[
@@ -72,14 +59,7 @@ const TIPS: &str = "o_tip.tips";
 const Z_PRESET: &str = "tip_prep.z_controller_preset";
 
 /// The same for the fingerprint, inside its table.
-const FINGERPRINT: &[&str] = &[
-    "bias_v",
-    "z_setpoint_a",
-    "scan_bias_v",
-    "scan_speed_m_s",
-    "step_m",
-    "max_approach_m",
-];
+const FINGERPRINT: &[&str] = &["scan_bias_v", "scan_speed_m_s", "step_m", "max_approach_m"];
 
 /// The close-up a fingerprint needs: the shortest that holds every step, on
 /// a grid of 0.1 nm.
@@ -395,11 +375,15 @@ impl Tool for OTipTool {
                 stat(
                     ui,
                     "Passed",
-                    big(run.passed.to_string()).color(colors.bounds.to_opaque()),
+                    big(run.tally.passed.to_string()).color(colors.bounds.to_opaque()),
                 );
-                stat(ui, "Unverified", big(run.unverified.to_string()))
+                stat(ui, "Unverified", big(run.tally.unverified.to_string()))
                     .on_hover_text("Finished, but no fingerprint vouches for the tip");
-                stat(ui, "Out of rounds", big(run.missed.to_string()));
+                stat(
+                    ui,
+                    "Out of rounds",
+                    big(run.tally.out_of_rounds.to_string()),
+                );
                 let doing = if view.finish.is_some() {
                     "ended".to_string()
                 } else {
@@ -520,13 +504,21 @@ fn name<T: serde::Serialize>(variant: T) -> String {
     }
 }
 
+/// A custom event as the view keeps it: its time and its data.
+type Row = (f64, serde_json::Value);
+
+/// The data of a row as its event, without a copy of it.
+fn read<T: serde::de::DeserializeOwned>(data: &serde_json::Value) -> Option<T> {
+    T::deserialize(data).ok()
+}
+
 /// Every event of a kind in the view that reads as one, with its time.
 fn events<T>(view: &RunView) -> impl DoubleEndedIterator<Item = (f64, T)> + '_
 where
     T: LogEvent + serde::de::DeserializeOwned,
 {
     let rows = view.custom(T::KIND).iter();
-    rows.filter_map(|(at, data)| Some((*at, T::deserialize(data).ok()?)))
+    rows.filter_map(|(at, data)| Some((*at, read(data)?)))
 }
 
 /// One of the two windows: a title, the picture in a square as large as
@@ -628,31 +620,41 @@ impl Shown {
             self.scan = scan.and_then(|(at, image)| Some((at, topography(ctx, &image)?)));
         }
 
-        let (lines, end) = fingerprint_shown(view);
-        let of = lines
-            .first()
-            .map(|(at, _)| (*at, lines.len(), end.is_some()));
+        let (rows, end) = fingerprint_rows(view);
+        let of = rows.first().map(|(at, _)| (*at, rows.len(), end.is_some()));
         if of != self.fingerprint.as_ref().map(|(of, _)| *of) {
             let close_up = events::<CloseUpEvent>(view).next_back();
-            let lines: Vec<&LineEvent> = lines.iter().map(|(_, line)| line).collect();
+            let (lines, end) = fingerprint_shown(view);
+            let lines: Vec<&LineEvent> = lines.iter().collect();
             let picture = fingerprint(ctx, &lines, end.as_ref(), close_up.map(|(_, c)| c));
             self.fingerprint = of.zip(picture);
         }
     }
 }
 
-/// The lines of the fingerprint being taken, or of the last one with how it
-/// ended.
-fn fingerprint_shown(view: &RunView) -> (Vec<(f64, LineEvent)>, Option<FingerprintEndEvent>) {
-    let mut ends: Vec<(f64, FingerprintEndEvent)> = events(view).collect();
-    let lines: Vec<(f64, LineEvent)> = events(view).collect();
+/// The rows of the fingerprint being taken, or of the last one with the row
+/// of how it ended. Nothing is read from them: a line is hundreds of numbers.
+fn fingerprint_rows(view: &RunView) -> (&[Row], Option<&Row>) {
+    let ends = view.custom(FingerprintEndEvent::KIND);
+    let lines = view.custom(LineEvent::KIND);
     let last_end = ends.last().map_or(f64::NEG_INFINITY, |(at, _)| *at);
     // Lines since the last end are of one not over yet.
     let taking = lines.last().is_some_and(|(at, _)| *at > last_end);
-    let end = if taking { None } else { ends.pop() };
-    let from = ends.last().map_or(f64::NEG_INFINITY, |(at, _)| *at);
-    let shown = lines.into_iter().filter(|(at, _)| *at > from).collect();
-    (shown, end.map(|(_, end)| end))
+    let (end, earlier) = match ends.split_last() {
+        Some((end, earlier)) if !taking => (Some(end), earlier),
+        _ => (None, ends),
+    };
+    let from = earlier.last().map_or(f64::NEG_INFINITY, |(at, _)| *at);
+    let first = lines.partition_point(|(at, _)| *at <= from);
+    (&lines[first..], end)
+}
+
+/// The same, read.
+fn fingerprint_shown(view: &RunView) -> (Vec<LineEvent>, Option<FingerprintEndEvent>) {
+    let (lines, end) = fingerprint_rows(view);
+    let lines = lines.iter().filter_map(|(_, data)| read(data));
+    let end = end.and_then(|(_, data)| read(data));
+    (lines.collect(), end)
 }
 
 /// The picture of a scan's topography.
@@ -810,9 +812,7 @@ struct Progress {
     tip: usize,
     /// How many the config asks for.
     tips: Option<usize>,
-    passed: usize,
-    unverified: usize,
-    missed: usize,
+    tally: Tally,
     made: Vec<TipEvent>,
     /// The routine at work, and the state of the pickup if it is that.
     doing: Option<String>,
@@ -823,7 +823,6 @@ struct Progress {
 impl Progress {
     fn of(view: &RunView) -> Self {
         let made: Vec<TipEvent> = events(view).map(|(_, tip)| tip).collect();
-        let ended = |end| made.iter().filter(|tip| tip.end == end).count();
         let tips = (view.header.as_ref())
             .and_then(|header| header.config.pointer("/o_tip/tips"))
             .and_then(serde_json::Value::as_u64)
@@ -855,9 +854,7 @@ impl Progress {
         Self {
             tip,
             tips,
-            passed: ended(Some(PickupEnd::Passed)),
-            unverified: ended(Some(PickupEnd::Unverified)),
-            missed: ended(None),
+            tally: Tally::of(&made),
             made,
             doing,
             last_pickup,
@@ -870,7 +867,7 @@ mod tests {
     use super::*;
     use rusty_tip::event::Event;
     use rusty_tip::fingerprint::FingerprintEnd;
-    use rusty_tip::pickup::State;
+    use rusty_tip::pickup::{PickupEnd, State};
 
     fn view(events: Vec<Event>) -> RunView {
         let mut view = RunView::default();
@@ -928,7 +925,7 @@ mod tests {
 
     fn lines_of(view: &RunView) -> Vec<usize> {
         let (lines, _) = fingerprint_shown(view);
-        lines.iter().map(|(_, line)| line.line).collect()
+        lines.iter().map(|line| line.line).collect()
     }
 
     #[test]
@@ -964,7 +961,11 @@ mod tests {
             made(3, None),
             made(4, Some(PickupEnd::Passed)),
         ]));
-        assert_eq!((run.passed, run.unverified, run.missed), (2, 1, 1));
+        let tally = run.tally;
+        assert_eq!(
+            (tally.passed, tally.unverified, tally.out_of_rounds),
+            (2, 1, 1)
+        );
         assert_eq!(run.made.len(), 4);
         // No header, so nothing says how many are asked for.
         assert_eq!((run.tip, run.tips), (5, None));

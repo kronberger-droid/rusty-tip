@@ -262,7 +262,6 @@ mod tests {
         assert!(sites(&[], &frame, (100, 100), None, 2e-9, 0.0).is_empty());
     }
 
-    /// Whatever the length: on the band, and no dip in the mark of another.
     #[test]
     fn as_many_places_as_fit_and_none_in_the_circle_of_another() {
         let frame = ScanFrame::new(Position::new(0.0, 0.0), 20e-9, 20e-9, 0.0);
@@ -300,6 +299,7 @@ mod tests {
         assert_eq!(starts(12e-9, 4e-9, 3, 0.0).len(), 2);
     }
 
+    /// Whatever the length: on the band, and no dip in the mark of another.
     #[test]
     fn the_dips_stay_on_the_band_and_off_each_other() {
         const REACH_M: f64 = 4e-9;

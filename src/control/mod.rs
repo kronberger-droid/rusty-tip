@@ -607,7 +607,7 @@ mod tests {
 
     fn connected() -> Session {
         let mut session = Session::new(None);
-        session.connect(&Backend::Mock).unwrap();
+        session.connect(&Backend::mock()).unwrap();
         session
     }
 
@@ -721,7 +721,7 @@ mod tests {
     fn a_read_only_server_still_answers_what_only_reads() {
         let dir = std::env::temp_dir().join(format!("rusty-tip-ro-test-{}", std::process::id()));
         let mut session = Session::new(Some(dir.clone()));
-        session.connect(&Backend::Mock).unwrap();
+        session.connect(&Backend::mock()).unwrap();
         let serving = Serving {
             read_only: true,
             ..Serving::default()
@@ -785,7 +785,7 @@ mod tests {
     fn a_frame_goes_to_a_file_and_its_statistics_to_the_reply() {
         let dir = std::env::temp_dir().join(format!("rusty-tip-frame-test-{}", std::process::id()));
         let mut session = Session::new(Some(dir.clone()));
-        session.connect(&Backend::Mock).unwrap();
+        session.connect(&Backend::mock()).unwrap();
         let recorded = execute(
             Target::Local(&mut session),
             &Request::Scan,
@@ -884,7 +884,7 @@ mod tests {
             std::process::id()
         ));
         let mut session = Session::new(Some(dir.clone()));
-        session.connect(&Backend::Mock).unwrap();
+        session.connect(&Backend::mock()).unwrap();
         let reply = execute(
             Target::Local(&mut session),
             &Request::Frame {

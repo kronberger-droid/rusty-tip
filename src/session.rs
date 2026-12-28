@@ -21,7 +21,7 @@
 //!
 //! # fn main() -> Result<(), rusty_tip::spm_error::SpmError> {
 //! let mut session = Session::new(Some("./experiments".into()));
-//! session.connect(&Backend::Mock)?;
+//! session.connect(&Backend::mock())?;
 //! let shutdown = ShutdownFlag::new();
 //! let mut job = tip_prep_job();
 //! let first = session.run(&mut *job, &shutdown, Vec::new())?;
@@ -50,7 +50,7 @@ use crate::event::{ChannelForwarder, Event, EventBus, EventEmitter, FileLogger, 
 use crate::experiment_log::{ControllerFacts, LogEvent, RunHeader, ToolSchema};
 use crate::guarded::GuardedController;
 use crate::limits::Limits;
-use crate::mock_controller::{MockController, models};
+use crate::mock_controller::{MockController, SurfaceScenario, models};
 use crate::nanonis_controller::{CoarseMotor, NanonisController, NanonisSetupConfig, StreamSetup};
 use crate::routine::{
     LayoutLoadedEvent, Outcome, SettingsLoadedEvent, closing_the_log, panic_message,
@@ -168,9 +168,35 @@ pub fn motor_of(nanonis: &NanonisConfig) -> CoarseMotor {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Backend {
     Nanonis(NanonisBackend),
-    /// The in-memory mock with the `realistic` tip model and no data stream,
-    /// for trying tools without hardware. Seeded, so a run is reproducible.
-    Mock,
+    /// The in-memory mock, for trying tools without hardware: the
+    /// `realistic` tip model over a partially oxidized Cu(110) surface, and
+    /// no data stream. Seeded, so a run is reproducible.
+    Mock(MockBackend),
+}
+
+impl Backend {
+    /// The mock as tests want it: no limits file, and scans that take no
+    /// time.
+    pub fn mock() -> Self {
+        Backend::Mock(MockBackend::default())
+    }
+}
+
+/// How the mock is set up. What it simulates is fixed: a tip that pulses
+/// make sharp or blunt, bands of Cu-O rows to scan and to dip into, and
+/// dips that pick up an O atom, damage the tip or do nothing, by the odds
+/// of [`DipRules::default`](crate::mock_controller::DipRules).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MockBackend {
+    /// Contact check, Z direction and limits, as for a real controller: a
+    /// run is rehearsed under the rules it will have.
+    pub safety: SafetyConfig,
+    /// How long a scan line takes, each way. Zero for a test; some
+    /// milliseconds let a scan be watched as it comes in.
+    pub line_time: Duration,
+    /// How pulses change the tip: by default as on a real conditioning
+    /// run, where a sharp tip takes hundreds of them.
+    pub tip: models::RealisticParams,
 }
 
 /// The layout and settings files a session loads on connect.
@@ -400,10 +426,16 @@ impl Session {
         self.disconnect();
         match backend {
             Backend::Nanonis(nanonis) => self.connect_nanonis(nanonis),
-            Backend::Mock => {
+            Backend::Mock(backend) => {
+                // Before anything is built, as for Nanonis.
+                backend.safety.limits().map_err(SpmError::Workflow)?;
+                // What the mock's tip model counts as a sharp tip: what tip
+                // prep does unless it is told otherwise.
+                let [low, high] = crate::config::TipPrepConfig::default().sharp_tip_bounds;
+                let scenario = SurfaceScenario::default().conditioned_by_pulses((low, high));
                 let mut mock = MockController::builder()
                     .freq_shift_index(SignalIndex(2))
-                    .freq_shift(models::realistic(models::RealisticParams::default()))
+                    .freq_shift(models::realistic(backend.tip))
                     // Within-batch scatter, well under the default 1.0 Hz
                     // `max_std_dev`, so the stable-read statistics do real
                     // work without stalling in retries.
@@ -412,6 +444,11 @@ impl Session {
                     // Z-controller, so the workbench has something to
                     // chart; the tip model keeps the frequency shift.
                     .loop_model(SignalIndex(3), SignalIndex(0), None)
+                    // The same Z is the tip's height over the surface in a
+                    // scan and in a dip.
+                    .surface(SignalIndex(3), scenario)
+                    .z_toward_surface(backend.safety.z_toward_surface)
+                    .line_time(backend.line_time)
                     .build();
                 let registry = build_registry(&mut mock, &[])?;
                 // The model answers for index 2; make sure the registry
@@ -424,7 +461,14 @@ impl Session {
                          the model answers for 2"
                     )));
                 }
-                self.connect_with(Box::new(mock), registry, PresetFiles::default())
+                let files = PresetFiles::default();
+                self.install(
+                    Box::new(mock),
+                    registry,
+                    files,
+                    (None, None),
+                    &backend.safety,
+                )
             }
         }
     }

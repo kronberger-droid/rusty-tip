@@ -20,9 +20,10 @@ use serde::{Deserialize, Serialize};
 
 use rusty_tip::config::{ContactSignal, MotorZApproach, SafetyConfig, TcpChannelMapping};
 use rusty_tip::machine_state::TowardSurface;
+use rusty_tip::mock_controller::models::RealisticParams;
 use rusty_tip::nanonis_controller::CoarseMotor;
 use rusty_tip::session::{
-    Backend, ConnState, NanonisBackend, PresetLoad, SessionStatus, SessionUpdate,
+    Backend, ConnState, MockBackend, NanonisBackend, PresetLoad, SessionStatus, SessionUpdate,
 };
 
 use crate::form::number_field;
@@ -33,6 +34,10 @@ use crate::widgets::{Tone, path_field, section, stat, status_dot, toned, toned_i
 /// sections and fixed, so the fields do not move when the backend changes
 /// which rows there are.
 const LABEL_WIDTH: f32 = 150.0;
+
+/// How long a line of the mock's scans takes, each way: slow enough to watch
+/// a scan come in, and an overview of 256 lines still done in ten seconds.
+const MOCK_LINE_TIME: std::time::Duration = std::time::Duration::from_millis(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum BackendKind {
@@ -119,6 +124,10 @@ pub struct ConnectionForm {
     /// How contact is noticed, and the limits.
     #[serde(default)]
     pub safety: SafetyConfig,
+    /// The mock's tip lands sharp about one pulse in four, and not one in
+    /// a hundred as on a real conditioning run.
+    #[serde(default)]
+    pub mock_eager_tip: bool,
     pub log_dir: String,
     /// How much the activity log says. The pane's setting, kept between
     /// starts; it is about this window, not the connection, so a config
@@ -164,6 +173,7 @@ impl Default for ConnectionForm {
             motor_group: default_motor_group(),
             motor_z_approach: MotorZApproach::default(),
             safety: SafetyConfig::default(),
+            mock_eager_tip: false,
             log_dir: "./experiments".into(),
             log_level: default_log_level(),
             agent_socket: AgentSocket::default(),
@@ -263,7 +273,18 @@ impl ConnectionForm {
     /// The backend the form describes, or the first thing wrong with it.
     pub fn backend(&self) -> Result<Backend, String> {
         match self.kind {
-            BackendKind::Mock => Ok(Backend::Mock),
+            BackendKind::Mock => {
+                self.safety.validate()?;
+                Ok(Backend::Mock(MockBackend {
+                    safety: self.safety.clone(),
+                    line_time: MOCK_LINE_TIME,
+                    tip: if self.mock_eager_tip {
+                        RealisticParams::eager()
+                    } else {
+                        RealisticParams::default()
+                    },
+                }))
+            }
             BackendKind::Nanonis => Ok(Backend::Nanonis(self.nanonis()?)),
         }
     }
@@ -638,13 +659,33 @@ impl ConnectionPane {
                 ui.selectable_value(&mut self.form.kind, BackendKind::Nanonis, "Nanonis");
                 ui.selectable_value(&mut self.form.kind, BackendKind::Mock, "Mock")
                     .on_hover_text(
-                        "The in-memory mock with a realistic tip model. No hardware is \
+                        "The in-memory mock: a tip that pulses condition, over a partially \
+                         oxidized Cu(110) surface to scan and to dip into. No hardware is \
                          contacted.",
                     );
             });
         ui.end_row();
 
         if self.form.kind != BackendKind::Nanonis {
+            ui.label("Tip");
+            ui.horizontal(|ui| {
+                let eager = &mut self.form.mock_eager_tip;
+                ui.selectable_value(eager, false, "as on the instrument")
+                    .on_hover_text(
+                        "Under one pulse in a hundred leaves a sharp tip, as on the \
+                         conditioning run the model is read off. Tip preparation takes \
+                         hundreds of pulses.",
+                    );
+                ui.selectable_value(eager, true, "sharp soon")
+                    .on_hover_text(
+                        "About one pulse in four leaves a sharp tip, to rehearse what \
+                     follows tip preparation.",
+                    );
+            });
+            ui.end_row();
+            // The rules of a run hold on the mock too, so it is rehearsed
+            // under them: without a limits file nothing dips.
+            self.render_safety(ui);
             return;
         }
 
@@ -971,7 +1012,7 @@ mod tests {
             Backend::Nanonis(b) => {
                 assert_eq!(b, NanonisBackend::default());
             }
-            Backend::Mock => panic!("not the mock"),
+            Backend::Mock(_) => panic!("not the mock"),
         }
         assert_eq!(form.target(), "Nanonis 127.0.0.1:6501");
     }
@@ -1066,7 +1107,13 @@ mod tests {
             "the kind is not a file's to set"
         );
         assert_eq!(form.settings().unwrap(), settings);
-        assert_eq!(form.backend().unwrap(), Backend::Mock);
+        let Backend::Mock(mock) = form.backend().unwrap() else {
+            panic!("the mock");
+        };
+        assert_eq!(
+            mock.safety, form.safety,
+            "the page's rules hold for the mock"
+        );
     }
 
     #[test]

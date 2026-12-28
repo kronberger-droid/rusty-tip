@@ -58,21 +58,19 @@ struct Setup {
     contact_current_a: Option<f64>,
     noise_hz: f64,
     /// Ask for a stop once this line of a fingerprint is logged.
-    stop_at_line: Option<u64>,
+    stop_at_line: Option<usize>,
 }
 
 /// Asks for a stop when a line of the fingerprint is logged.
 struct StopAt {
-    line: u64,
+    line: usize,
     shutdown: ShutdownFlag,
 }
 
 impl Observer for StopAt {
     fn on_event(&self, event: &Event) {
-        if let Event::Custom { kind, data, .. } = event
-            && kind == "fingerprint/line"
-            && data["line"].as_u64() == Some(self.line)
-        {
+        let line = event.read::<rusty_tip::fingerprint::LineEvent>();
+        if line.is_some_and(|line| line.line == self.line) {
             self.shutdown.request();
         }
     }

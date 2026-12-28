@@ -220,7 +220,7 @@ mod tests {
 
     fn mock_server(read_only: bool) -> (session::SessionHandle, Server) {
         let handle = session::spawn_with(Session::new(None));
-        handle.send(SessionCmd::Connect(Backend::Mock)).unwrap();
+        handle.send(SessionCmd::Connect(Backend::mock())).unwrap();
         let server = Server::start(
             "127.0.0.1:0",
             handle.remote(),
@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn a_session_handed_over_connected_reports_what_it_is() {
         let mut connected = Session::new(None);
-        connected.connect(&Backend::Mock).unwrap();
+        connected.connect(&Backend::mock()).unwrap();
         let handle = session::spawn_with(connected);
         let server = Server::start("127.0.0.1:0", handle.remote(), Serving::default()).unwrap();
         let status = call(&server.addr().to_string(), &Request::Status)

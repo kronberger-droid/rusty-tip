@@ -414,6 +414,7 @@ pub struct MockController {
     /// the Z and current signals, when
     /// [`MockControllerBuilder::loop_model`] set one up.
     loop_sim: Option<LoopSim>,
+    line_time: Duration,
     /// What a scan shows, when [`MockControllerBuilder::surface`] set it up.
     surface: Option<SurfaceSim>,
     /// `1.0` where Z grows away from the surface, `-1.0` toward it. Inside
@@ -1285,6 +1286,9 @@ impl SpmController for MockController {
             && let Some(sim) = &mut self.surface
             && let Some(end) = sim.next_line(at, &mut obs)
         {
+            drop(obs);
+            // The time the line took, for whoever watches it come in.
+            std::thread::sleep(self.line_time);
             return Ok(end);
         }
         Ok(ScanLineEnd {
@@ -1302,11 +1306,16 @@ impl SpmController for MockController {
     ) -> Result<(String, Vec<Vec<f32>>, bool)> {
         self.enter("scan_frame_data_grab")?;
         let buffer = &self.obs.lock().scan_buffer;
+        // A surface has its frames from its first scan on. Until then the
+        // buffer holds the stand-in below, as without a surface, so that
+        // reading a frame needs no scan first.
         if let Some(sim) = &self.surface {
             let (pixels, up) = sim.pixels(signal, forward, buffer).ok_or_else(|| {
                 SpmError::Protocol(format!("the scan does not record signal {}", signal.0))
             })?;
-            return Ok(("mock_channel".into(), pixels, up));
+            if sim.has_scanned() {
+                return Ok(("mock_channel".into(), pixels, up));
+            }
         }
         // A frame the size of the buffer: a tilt along the fast axis and
         // a retrace sitting 1 pm above the trace, so whatever reads the
@@ -1520,6 +1529,7 @@ pub struct MockControllerBuilder {
     approach_polls: usize,
     z_drift: Option<(SignalIndex, DriftScenario)>,
     loop_sim: Option<LoopSim>,
+    line_time: Duration,
     surface: Option<(SignalIndex, SurfaceScenario)>,
     toward: TowardSurface,
 }
@@ -1541,6 +1551,7 @@ impl MockControllerBuilder {
             noise_seed: 0x5EED_5EED,
             z_drift: None,
             loop_sim: None,
+            line_time: Duration::ZERO,
             surface: None,
             toward: TowardSurface::Decreasing,
             faults_once: HashMap::new(),
@@ -1709,6 +1720,7 @@ impl MockControllerBuilder {
             }),
             loops: mock_controllers(),
             loop_sim,
+            line_time: self.line_time,
             surface,
             z_sign,
             held_z_m,
@@ -1789,6 +1801,14 @@ impl MockControllerBuilder {
         self
     }
 
+    /// Have every line of a [`surface`](Self::surface) scan take this long,
+    /// each way, so a scan can be watched as it comes in. Nothing by
+    /// default: a test wants its lines at once.
+    pub fn line_time(mut self, line_time: Duration) -> Self {
+        self.line_time = line_time;
+        self
+    }
+
     /// Which way Z counts, in and out. It grows away from the surface unless
     /// this says otherwise; the lab notes have it the other way round. Holds
     /// for the Z of a [`loop_model`](Self::loop_model), of a
@@ -1866,7 +1886,7 @@ pub mod models {
     /// Defaults are read off a real 287-pulse conditioning run: shift wandering
     /// in roughly `[-20, -4]` Hz about a mean near `-11.5`, a handful of
     /// excursions past `-25`, and the sharp band reached twice in the whole run.
-    #[derive(Debug, Clone, Copy)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct RealisticParams {
         /// Mean frequency shift (Hz) the apex reverts to over many pulses.
         /// This is *not* a target the tip converges on — it is the centre of the
@@ -1923,6 +1943,20 @@ pub mod models {
                 noise_hz: 0.08,
                 drift_hz_per_read: 0.012,
                 seed: 2026,
+            }
+        }
+    }
+
+    impl RealisticParams {
+        /// The same tip with far better luck: about one pulse in four lands
+        /// in a `[-2, 0]` Hz sharp band. For rehearsing what follows tip
+        /// preparation without waiting through hundreds of pulses first.
+        pub fn eager() -> Self {
+            Self {
+                baseline: -3.0,
+                spread: 2.5,
+                persistence: 0.3,
+                ..Self::default()
             }
         }
     }

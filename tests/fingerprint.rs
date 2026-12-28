@@ -126,10 +126,7 @@ struct StopAt {
 
 impl Observer for StopAt {
     fn on_event(&self, event: &Event) {
-        if let Event::Custom { kind, data, .. } = event
-            && kind == "fingerprint/line"
-            && data["line"].as_u64() == Some(self.line as u64)
-        {
+        if (event.read::<LineEvent>()).is_some_and(|line| line.line == self.line) {
             self.shutdown.request();
         }
     }
