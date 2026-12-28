@@ -69,7 +69,7 @@ path = "bin/rusty-tip-gui/main.rs"
 required-features = ["gui"]
 
 [dependencies]
-nanonis-rs = "0.5.0"
+nanonis-rs = "0.6.0"
 thiserror = "1.0"
 log = { version = "0.4", features = ["serde"] }
 env_logger = "0.10"
