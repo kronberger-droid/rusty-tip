@@ -26,6 +26,8 @@ pub mod machine;
 pub mod runner;
 mod sites;
 
+pub(crate) use sites::on_sample;
+
 pub use config::PickupConfig;
 pub use events::{CloseUpEvent, DipEvent, EndEvent, ScanEvent, StateEvent, log_schema};
 pub use machine::{PickupEnd, Seen, State, Step};

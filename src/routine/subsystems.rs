@@ -13,6 +13,7 @@ use nanonis_rs::Position;
 use nanonis_rs::scan::{ScanConfig, ScanFrame, ScanLineEnd, ScanProps, ScanPropsBuilder};
 
 use crate::config::AppConfig;
+use crate::controllers::ControllerId;
 use crate::event::Event;
 use crate::multi_pass::MultiPassConfig;
 use crate::spm_controller::{DriftComp, ScanBuffer, SpmController, ZHomeMode};
@@ -157,6 +158,27 @@ impl ZCtrl<'_, '_> {
     pub fn set_setpoint(&mut self, setpoint: f64) -> Result<()> {
         self.rt.exec(&SetZSetpoint { setpoint })?;
         Ok(())
+    }
+
+    /// Switch the Z loop on or off. Off, the tip keeps the height it has.
+    pub fn feedback(&mut self, on: bool) -> Result<()> {
+        self.rt
+            .logged("z_feedback", serde_json::json!({ "on": on }), |c| {
+                c.set_controller_enabled(ControllerId::Z, on)
+            })
+    }
+
+    /// Where the tip is in Z, in metres.
+    pub fn position(&mut self) -> Result<f64> {
+        self.rt.controller().z_position()
+    }
+
+    /// Place the tip at a Z, which only works with the loop off.
+    pub fn move_to(&mut self, z_m: f64) -> Result<()> {
+        self.rt
+            .logged("set_z_position", serde_json::json!({ "z_m": z_m }), |c| {
+                c.set_z_position(z_m)
+            })
     }
 }
 

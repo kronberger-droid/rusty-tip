@@ -35,6 +35,10 @@ The mock can be scanned this way: a step of 20 pm after every period, 320 pm in 
 A tip that changes is seen only from nine lines after a step to three before the next, which is half of the lines: open, see `tests/mock_fingerprint.rs`.
 A step sent at the end of a line arrives in the first pixels of the next one, as tried on the Nanonis demo.
 A largest approach and a limit on the frequency shift of the bare Cu end it as well, since a Cu tip may never get there.
+Built as `fingerprint::take`: the loop is let go over the bare Cu in the corner the scan starts in, and the tip steps 20 pm nearer after every period, but only while the band is in sight.
+The first four periods go by before it is, so 320 pm need a frame of 23 periods, 8.3 nm along the rows.
+It has to run right after the check scan with the tip still landed: a frame placed on that scan does not survive a withdraw.
+Open: the bias while the loop is off, and what the job does with a tip the oxygen never repelled.
 Every line is stored with its height.
 A multi-pass version with a fixed offset may follow.
 

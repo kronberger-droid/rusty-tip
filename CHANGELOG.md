@@ -12,6 +12,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   It stops when the oxygen repels the tip, seen by the profiles across the rows on the oxygen and on the copper lines turning against each other, or when the frequency shift on the bare Cu jumps at a constant height, since then the tip has changed.
   Nothing takes a fingerprint yet; `cargo run --example fingerprint-replay -- scan.sxm` shows where a saved one would have stopped.
   The tip may step nearer between lines: every height it rests at gets an offset of its own when the lines are sorted into oxygen and copper.
+- **Taking a fingerprint:** `fingerprint::take` scans a close-up of a band with the Z loop off and steps the tip nearer after every period along the rows, until a `StopCheck` ends it, the tip is as near as `max_approach_m` allows, no band shows, or the tip touches.
+  It never steps nearer while it cannot see the band, and however it ends the tip goes back to the height the loop held before the loop closes.
+  `fingerprint::Fingerprint` is the routine around it, which lands first, for a frame set by hand; the pickup does not take one yet.
+  The log has every line with its depth (`fingerprint/line`) and the end (`fingerprint/end`).
+  `max_dip_m` of the limits file bounds the approach, as it does a dip.
+  Tested on the mock only.
+- `Rt::z()` can switch the Z loop (`feedback`), read the height (`position`) and place the tip with the loop off (`move_to`).
 - **The mock can be scanned with the Z loop off.**
   The tip then keeps its height, `set_z_position` moves it between two lines, and the frequency shift carries the image: a band, and rows that grow as the tip comes nearer.
   On a tip with an O atom the rows turn over on the oxygen lines at `TipLook::turn_depth_m`, on a metal tip never, so a fingerprint can be taken and stopped on the mock.
