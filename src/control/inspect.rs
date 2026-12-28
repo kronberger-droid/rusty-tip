@@ -362,7 +362,7 @@ fn finite(line: &[f32]) -> impl Iterator<Item = (f64, f64)> + '_ {
 
 fn mean(line: &[f32]) -> Option<f64> {
     let (n, sum) = finite(line).fold((0usize, 0.0), |(n, s), (_, v)| (n + 1, s + v));
-    (n > 0).then(|| sum / n as f64)
+    (n > 0).then_some(sum / n as f64)
 }
 
 /// RMS about the least-squares line through the finite pixels; `None`
