@@ -1872,9 +1872,9 @@ dependencies = [
 
 [[package]]
 name = "nanonis-rs"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a3179fa2fe776dec0c740668c4d8f47b7fe97cb1f83eb298f7dbbde4bc91cfe"
+checksum = "9d7d7308ce6b6a1a2e311b494b542194605de875d7daaac5b9b7e75867449e7f"
 dependencies = [
  "byteorder",
  "log",
