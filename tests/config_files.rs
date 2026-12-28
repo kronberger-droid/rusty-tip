@@ -115,7 +115,7 @@ fn the_o_tip_config_and_its_limits_fit_together() {
     // and takes fingerprints on top, in a close-up long enough for them.
     let fingerprint = rusty_tip::fingerprint::FingerprintConfig::default();
     let defaults = rusty_tip::pickup::PickupConfig {
-        close_up_height_m: 8.4e-9,
+        close_up_height_m: 16.3e-9,
         fingerprint: Some(fingerprint.clone()),
         ..Default::default()
     };

@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **How the rows lie in a scan:** `analyzer::row_skew::row_skew` gives the angle between the rows of a band and the slow axis, from where the rows sit on every line, with a coherence that says whether rows showed at all.
   Nothing uses it yet.
 - **Taking a fingerprint:** `fingerprint::take` scans a close-up of a band with the Z loop off and steps the tip nearer after every period along the rows, until a `StopCheck` ends it, the tip is as near as `max_approach_m` allows, no band shows, or the tip touches.
+  Once the rows show and the oxygen lines grow unlike the copper lines, it rests `rest_periods` periods (3) at every height, since on recorded fingerprints the oxygen turned over periods after the last step.
+  `max_approach_m` is 600 pm: one recorded tip needed 533 pm.
   It never steps nearer while it cannot see the band, and however it ends the tip goes back to the height the loop held before the loop closes.
   `fingerprint::Fingerprint` is the routine around it, which lands first, for a frame set by hand.
   While the loop is off the bias is 0 V unless `scan_bias_v` says otherwise, and the bias of the loop is back before it closes.
@@ -24,7 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   New ends: `not_oxygen` for a metal tip, `unverified` when no fingerprint could be taken or it stayed undecided, `unstable` for a tip that changed in each of `max_fingerprints` fingerprints, every one after a new check scan.
   The `o-tip` job sends a metal tip to the next pickup as it is, in a new area and without tip preparation, counted as a round; an unverified tip ends it as finished, and `o-tip` says so in its last line.
   One end of every band long enough is kept free of dips for the close-up.
-  `configs/o_tip.toml` takes fingerprints, with `close_up_height_m` at 8.4 nm.
+  `configs/o_tip.toml` takes fingerprints, with `close_up_height_m` at 16.3 nm.
   The log has every line with its depth (`fingerprint/line`) and the end (`fingerprint/end`).
   `max_dip_m` of the limits file bounds the approach, as it does a dip.
   Tested on the mock only.
@@ -149,6 +151,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `run_finished` is written by `Session::run` and `run_tip_prep`; a program that calls `run_routine` itself emits `Event::run_finished` at its end.
 - **Breaking (library):** `MachineState::contact_suspected` is now `contact`, a `Contact`, which tells "not checked" from "cannot tell".
   `Feedback::On` carries nothing any more: what the loop regulates on and its setpoint are `loop_input` and `z_setpoint`, known with the loop off too.
+- **Breaking (library):** `nanonis-rs` 0.5 to 0.6, whose types this library re-exports.
+  Commands with arguments no longer lose about 40 ms each to a delayed acknowledgement.
 
 ### Removed
 
@@ -167,6 +171,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   This hit the stability sweep, the pickup and saved operating points.
 - **Nanonis: the PLL's limit is half of what `PLL.FreqRangeGet` reads.**
   That is the whole width, so a frequency shift at the limit did not count as contact unless it was frozen.
+- **The withdraw at the end of a run works after a lost connection.**
+  The reconnect before it reported success while Nanonis still held the old connection, and the withdraw then failed.
+  It now waits for Nanonis to let go, up to the connect timeout (via `nanonis-rs` 0.6.0).
+- PLL gains that cannot be read are an error instead of zeros (via `nanonis-rs` 0.6.0).
 - **The step home retracts where Z grows toward the surface too.**
   With `z_toward_surface = "increasing"` it was still +50 nm, which on such a machine goes into the surface, and the guard took it for backing off.
   The same goes for backing off from contact.
