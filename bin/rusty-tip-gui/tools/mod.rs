@@ -31,7 +31,7 @@ use crate::samples::Samples;
 ///
 /// Connection settings are the Connection page's. A tool whose config
 /// file also carries them (tip prep's does, for the CLI) writes
-/// `connection` into the file on save, and hands a file's settings back
+/// `connection` into the file on save and into the job's config, and hands a file's settings back
 /// through `import` on load, for the page to take when disconnected.
 ///
 /// A tab that needs the controller (reading a loop's parameters, say)
@@ -65,8 +65,9 @@ pub trait Tool {
     /// The Setup tab.
     fn setup(&mut self, ui: &mut egui::Ui, cx: &mut SetupCx<'_>);
 
-    /// Build the job from the current setup, or say what is wrong with it.
-    fn job(&self) -> Result<Box<dyn Job>, String>;
+    /// Build the job from the current setup and the Connection page, or say
+    /// what is wrong with them.
+    fn job(&self, connection: &Result<ConnectionSettings, String>) -> Result<Box<dyn Job>, String>;
 
     /// The tool's own view of a run, drawn above the generic panels.
     fn panel(&mut self, _ui: &mut egui::Ui, _view: &RunView) {}
@@ -79,7 +80,13 @@ pub trait Tool {
     }
 
     /// Controls beside Start and Stop, for acting on the run in flight.
-    fn run_controls(&mut self, _ui: &mut egui::Ui, _view: &RunView) {}
+    fn run_controls(
+        &mut self,
+        _ui: &mut egui::Ui,
+        _view: &RunView,
+        _connection: &Result<ConnectionSettings, String>,
+    ) {
+    }
 
     /// Saved with the window's preferences, restored on the next start.
     fn prefs(&self) -> serde_json::Value {

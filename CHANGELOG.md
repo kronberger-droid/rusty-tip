@@ -163,6 +163,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Workbench: a run uses the Connection page's settings.**
+  The Z presets were listed from the page's preset file but applied from the one the loaded config names, so a run could fail or apply other gains under the same name.
+  The sample rate and the connection in the log's header were the loaded config's too.
 - **A cleanup runs after a lost connection and after a panic too.**
   What a routine puts back when it ends was refused on a dead connection and skipped by a panic: a fingerprint cut short that way left the bias at 0 V, and the tip near the surface until the withdraw.
   The connection is opened again first.
