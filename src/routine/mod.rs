@@ -345,15 +345,8 @@ pub fn run_routine(
     }
 
     log::info!("Cleanup starting...");
-    // An I/O error mid-run leaves the client refusing every command, the
-    // withdraw and the safe-tip restore below included. One reconnect gives
-    // them their chance.
-    if !rt.controller().is_connected() {
-        match rt.controller().reconnect() {
-            Ok(()) => log::warn!("Reconnected for cleanup after a lost connection"),
-            Err(e) => log::warn!("Cleanup reconnect failed: {e}"),
-        }
-    }
+    // For the withdraw and the safe-tip restore below.
+    rt.reconnect_if_lost();
     let exit = match (&caught, routine.exit_policy()) {
         // A refusal means the tip is not where the routine took it to be.
         (Ok(Err(SpmError::Refused(_))), ExitPolicy::LeaveInPlace) => {

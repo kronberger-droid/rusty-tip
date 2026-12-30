@@ -121,6 +121,9 @@ fn the_o_tip_config_and_its_limits_fit_together() {
     };
     assert_eq!(config.pickup, defaults);
     config.pickup.validate().unwrap();
+    // One band is enough for the dips and the fingerprint, also one that
+    // runs through the scan a little askew.
+    assert!(config.pickup.band_for_both_m() + 1e-9 < config.pickup.scan_size_m);
     let file = config.app.safety.limits_file.expect("a limits file");
     let limits = rusty_tip::limits::Limits::load(&root.join(file)).unwrap();
     assert!(limits.max_dip_m.unwrap() >= config.pickup.max_depth_m);

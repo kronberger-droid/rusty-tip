@@ -153,6 +153,15 @@ impl<'a> Pickup<'a> {
     /// Check what the run is bound to need later, and land.
     fn prepare(&mut self, rt: &mut Rt) -> Result<(), SpmError> {
         self.check_limits(rt.controller())?;
+        let needed_m = self.config.band_for_both_m();
+        if needed_m > self.config.scan_size_m {
+            log::warn!(
+                "Dips and fingerprint need {:.1} nm of one band and a scan has {:.1} nm: \
+                 without a second band the tip stays unverified",
+                needed_m * 1e9,
+                self.config.scan_size_m * 1e9,
+            );
+        }
         self.judge = ShiftJudge::read(rt.controller())?;
         rt.bias()?.set(self.config.bias_v)?;
         rt.z()?.set_setpoint(self.config.z_setpoint_a)?;
@@ -248,19 +257,13 @@ impl<'a> Pickup<'a> {
                     return Ok(Seen::Contact);
                 }
                 let found = self.find_bands()?;
-                // A fingerprint needs a stretch no dip has marked, with a
-                // bit to spare over the distance it keeps.
-                let keep_free_m = match self.config.fingerprint {
-                    Some(_) => self.config.close_up_height_m + 1.25 * MARK_M,
-                    None => 0.0,
-                };
                 self.sites = sites(
                     &found.bands,
                     &found.frame,
                     found.pixels,
                     self.config.max_spots,
                     self.config.reach_m(),
-                    keep_free_m,
+                    self.config.keep_free_m(),
                 );
                 Ok(Seen::Sites(self.sites.len()))
             }

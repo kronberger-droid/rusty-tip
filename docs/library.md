@@ -139,7 +139,7 @@ flowchart TB
     body --> cleanup
     subgraph cleanup ["cleanup: always, best effort"]
         direction TB
-        reconnect["reconnect once<br/>if the link dropped"] --> exit["ExitPolicy<br/>withdraw + coarse retract,<br/>or leave in place"]
+        reconnect["reconnect if the link<br/>dropped, up to 4 tries"] --> exit["ExitPolicy<br/>withdraw + coarse retract,<br/>or leave in place"]
         exit --> dump["routine/stream_dump<br/>(data stream since start)"]
         dump --> restore["restore safe-tip"]
         restore --> teardown["controller.teardown()"]
