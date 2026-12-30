@@ -182,6 +182,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The withdraw at the end of a run works after a lost connection.**
   The reconnect before it reported success while Nanonis still held the old connection, and the withdraw then failed.
   It now waits for Nanonis to let go, up to the connect timeout (via `nanonis-rs` 0.6.0).
+  A reconnect that fails is tried three more times, after 100, 200 and 400 ms; if none works, the log says to withdraw by hand.
 - PLL gains that cannot be read are an error instead of zeros (via `nanonis-rs` 0.6.0).
 - **The step home retracts where Z grows toward the surface too.**
   With `z_toward_surface = "increasing"` it was still +50 nm, which on such a machine goes into the surface, and the guard took it for backing off.

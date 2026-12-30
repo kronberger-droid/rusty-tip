@@ -23,6 +23,14 @@ pub(crate) fn require(controller: &dyn SpmController, cap: Capability) -> Result
     }
 }
 
+/// Waits between the attempts to reconnect for a cleanup, the same three a
+/// stable read backs off by.
+const RECONNECT_WAITS: [Duration; 3] = [
+    Duration::from_millis(100),
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+];
+
 /// The routine runtime: what a [`super::Routine`] runs against.
 ///
 /// Hands out capability-checked subsystem handles and provides the
@@ -206,15 +214,31 @@ impl<'a> Rt<'a> {
         cleaned.map(|()| value)
     }
 
-    /// One reconnect if the connection is lost, for a cleanup. An I/O error
-    /// leaves the client refusing every command.
+    /// Reconnect if the connection is lost, for a cleanup. An I/O error
+    /// leaves the client refusing every command. A failed attempt is tried
+    /// again after each of [`RECONNECT_WAITS`].
     pub(super) fn reconnect_if_lost(&mut self) {
         if self.controller.is_connected() {
             return;
         }
-        match self.controller.reconnect() {
-            Ok(()) => log::warn!("Reconnected for cleanup after a lost connection"),
-            Err(e) => log::warn!("Cleanup reconnect failed: {e}"),
+        let mut waits = RECONNECT_WAITS.into_iter();
+        loop {
+            match self.controller.reconnect() {
+                Ok(()) => {
+                    log::warn!("Reconnected for cleanup after a lost connection");
+                    return;
+                }
+                Err(e) => log::warn!("Cleanup reconnect failed: {e}"),
+            }
+            let Some(wait) = waits.next() else {
+                log::error!(
+                    "No connection for the cleanup: the tip may still be engaged, and \
+                     safe-tip off. Withdraw it by hand"
+                );
+                return;
+            };
+            // Not `settle`: a stop request must not cut the cleanup short.
+            std::thread::sleep(wait);
         }
     }
 
