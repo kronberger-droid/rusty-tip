@@ -44,7 +44,7 @@ use crate::spm_error::SpmError;
 
 /// The samples a contact check looks at, enough to tell a frozen signal.
 /// Fewer off the stream, where each is a round trip.
-fn read(controller: &mut dyn SpmController, signal: SignalIndex) -> Result<Vec<f64>> {
+pub(crate) fn read(controller: &mut dyn SpmController, signal: SignalIndex) -> Result<Vec<f64>> {
     let count = if controller.streams_signal(signal) {
         50
     } else {

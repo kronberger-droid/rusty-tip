@@ -6,17 +6,18 @@
 
 mod common;
 
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 use common::{CURRENT, FREQ_SHIFT, Z, guarded, recorded};
-use rusty_tip::config::AppConfig;
+use rusty_tip::config::{AppConfig, ContactSignal};
 use rusty_tip::event::{Event, EventAccumulator, Observer};
 use rusty_tip::fingerprint::{
     EndEvent, Fingerprint, FingerprintConfig, FingerprintEnd, LineEvent, Taken,
 };
 use rusty_tip::machine_state::{TipCondition, TowardSurface};
 use rusty_tip::mock_controller::{
-    Contrast, CuOxSurface, MockController, MockObservations, SurfaceScenario,
+    Contrast, CuOxSurface, FaultKind, MockController, MockObservations, SurfaceScenario,
 };
 use rusty_tip::pickup::PickupSignals;
 use rusty_tip::routine::{Outcome, run_routine};
@@ -54,6 +55,12 @@ struct Setup {
     max_dip_m: Option<f64>,
     /// Ask for a stop once this line is logged.
     stop_at_line: Option<usize>,
+    /// Panic once this line is logged.
+    panic_at_line: Option<usize>,
+    /// Lose the connection in this call for a Z position.
+    lost_at_step: Option<usize>,
+    /// The PLL does not say where its limit is.
+    no_pll_limit: bool,
 }
 
 impl Setup {
@@ -66,6 +73,9 @@ impl Setup {
             toward: TowardSurface::Decreasing,
             max_dip_m: Some(800e-12),
             stop_at_line: None,
+            panic_at_line: None,
+            lost_at_step: None,
+            no_pll_limit: false,
         }
     }
 
@@ -73,12 +83,19 @@ impl Setup {
         let mut app = AppConfig::default();
         app.safety.z_toward_surface = self.toward;
         app.tip_prep.signal_stability.read_retry_count = 0;
-        let mut mock = MockController::builder()
+        let mut builder = MockController::builder()
             .freq_shift_index(FREQ_SHIFT)
             .noise_seed(self.seed)
             .surface(Z, self.scenario)
-            .z_toward_surface(self.toward)
-            .build();
+            .z_toward_surface(self.toward);
+        if let Some(nth) = self.lost_at_step {
+            builder = builder.fail_on_call("set_z_position", nth, FaultKind::Disconnect);
+        }
+        if self.no_pll_limit {
+            builder = builder.fail_every("pll_limit_hz", FaultKind::Protocol);
+            app.safety.contact_check = ContactSignal::None;
+        }
+        let mut mock = builder.build();
         let (size, pixels) = OPERATORS;
         mock.scan_frame_set(ScanFrame::new(Position::new(1e-9, 2e-9), size, size, 0.0))
             .unwrap();
@@ -98,13 +115,18 @@ impl Setup {
                 shutdown: shutdown.clone(),
             }));
         }
+        if let Some(line) = self.panic_at_line {
+            events.add_observer(Box::new(PanicAt(line)));
+        }
         let signals = PickupSignals {
             z: Z,
             freq_shift: FREQ_SHIFT,
             current: CURRENT,
         };
         let mut routine = Fingerprint::new(&app, self.config, signals, self.frame).unwrap();
-        let result = run_routine(&mut controller, &events, &shutdown, &mut routine);
+        let run = || run_routine(&mut controller, &events, &shutdown, &mut routine);
+        let result = panic::catch_unwind(AssertUnwindSafe(run))
+            .unwrap_or_else(|_| Err(SpmError::Workflow("panicked".into())));
         let frame = controller.scan_frame_get().unwrap();
         let buffer = controller.scan_buffer_get().unwrap();
         let obs = obs.lock().clone();
@@ -131,6 +153,16 @@ impl Observer for StopAt {
         if (event.read::<LineEvent>()).is_some_and(|line| line.line == self.line) {
             self.shutdown.request();
         }
+    }
+}
+
+/// A bug in the middle of a fingerprint.
+struct PanicAt(usize);
+
+impl Observer for PanicAt {
+    fn on_event(&self, event: &Event) {
+        let line = event.read::<LineEvent>();
+        assert!(line.is_none_or(|line| line.line != self.0), "a bug");
     }
 }
 
@@ -295,6 +327,46 @@ fn a_tip_that_touches_is_taken_back_and_counts_as_damaged() {
     assert_eq!(run.tip, Some(TipCondition::Damaged));
     assert_eq!(run.obs.dips.len(), 1);
     run.assert_put_back();
+}
+
+/// A PLL out of lock streams one value, which need not be at its limit.
+#[test]
+fn a_shift_that_freezes_is_contact_wherever_it_sits() {
+    let run = Setup {
+        config: FingerprintConfig {
+            step_m: 50e-12,
+            max_approach_m: 400e-12,
+            ..config()
+        },
+        no_pll_limit: true,
+        ..Setup::new(TipCondition::Sharp, Contrast::Clear)
+    }
+    .run();
+    assert_eq!(run.end(), FingerprintEnd::Contact);
+    assert_eq!(run.tip, Some(TipCondition::Damaged));
+    run.assert_put_back();
+}
+
+/// The bias is 0 V by then, and the tip nearer than the loop held it.
+#[test]
+fn a_lost_connection_or_a_panic_puts_everything_back_too() {
+    let new = || Setup::new(TipCondition::Sharp, Contrast::Clear);
+    for setup in [
+        Setup {
+            lost_at_step: Some(3),
+            ..new()
+        },
+        Setup {
+            panic_at_line: Some(150),
+            ..new()
+        },
+    ] {
+        let run = setup.run();
+        assert!(run.result.is_err(), "{:?}", run.result);
+        assert!(run.taken.is_none());
+        assert_eq!(run.obs.bias, -0.2);
+        run.assert_put_back();
+    }
 }
 
 #[test]

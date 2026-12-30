@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::sites::shortest_band;
+use super::sites::{MARK_M, shortest_band};
 use crate::fingerprint::FingerprintConfig;
 
 /// Units are SI. Depths count from the height the Z loop holds at `bias_v`
@@ -95,8 +95,8 @@ impl Default for PickupConfig {
         Self {
             bias_v: -0.2,
             z_setpoint_a: 100e-12,
-            scan_size_m: 20e-9,
-            scan_pixels: 256,
+            scan_size_m: 25e-9,
+            scan_pixels: 320,
             scan_speed_m_s: None,
             area_steps: [5, 5],
             max_areas: 5,
@@ -180,6 +180,22 @@ impl PickupConfig {
             return Err("pickup.scan_pixels, max_areas and max_spots have to be 1 or more".into());
         }
         Ok(())
+    }
+
+    /// Length of a band that stays free of dips for the fingerprint: the
+    /// close-up, with a bit to spare over the distance it keeps from a mark.
+    pub(super) fn keep_free_m(&self) -> f64 {
+        match self.fingerprint {
+            Some(_) => self.close_up_height_m + 1.25 * MARK_M,
+            None => 0.0,
+        }
+    }
+
+    /// Length a band needs for the dips of one spot and the fingerprint
+    /// after them. On a shorter one the dips leave no room, and the
+    /// fingerprint needs a second band in the scan.
+    pub fn band_for_both_m(&self) -> f64 {
+        self.keep_free_m() + shortest_band(self.reach_m())
     }
 
     /// How deep dip number `dip` at a spot goes, counted from 0.

@@ -21,7 +21,9 @@ use rusty_tip::controllers::{
 use rusty_tip::event::{Event, EventAccumulator, EventBus, Observer};
 use rusty_tip::experiment_log::LogEvent;
 use rusty_tip::guarded::GuardedController;
-use rusty_tip::mock_controller::{FaultKind, MockController, models};
+use rusty_tip::mock_controller::{
+    FaultKind, MockController, MockControllerBuilder, MockObservations, models,
+};
 use rusty_tip::routine::run_routine;
 use rusty_tip::shutdown::ShutdownFlag;
 use rusty_tip::tip_prep::{
@@ -634,6 +636,53 @@ fn a_dropped_connection_is_reconnected_so_cleanup_can_withdraw() {
         obs.called("safe_tip_set_enabled"),
         "safe-tip was put back after the reconnect"
     );
+}
+
+/// Drop the connection on the first approach and fail the reconnects `faults`
+/// adds, then return what the mock saw.
+fn drop_the_connection(
+    faults: impl FnOnce(MockControllerBuilder) -> MockControllerBuilder,
+) -> Arc<parking_lot::Mutex<MockObservations>> {
+    let mock = faults(
+        MockController::builder()
+            .freq_shift_index(FREQ_SHIFT_INDEX)
+            .freq_shift(models::always(-1.0))
+            .fail_on_call("auto_approach", 1, FaultKind::Disconnect),
+    )
+    .build();
+    let obs = mock.observations();
+    let result = run_tip_prep(
+        Box::new(mock),
+        TipPrepParams {
+            events: &EventBus::new(),
+            shutdown: &ShutdownFlag::new(),
+            config: &fast_config(),
+            freq_shift: FREQ_SHIFT_INDEX,
+            current: CURRENT_INDEX,
+        },
+    );
+    assert!(result.is_err(), "the lost connection ends the run");
+    obs
+}
+
+#[test]
+fn a_failed_reconnect_is_tried_again_so_cleanup_can_withdraw() {
+    let obs = drop_the_connection(|mock| {
+        (1..=3).fold(mock, |mock, nth| {
+            mock.fail_on_call("reconnect", nth, FaultKind::Disconnect)
+        })
+    });
+    let obs = obs.lock();
+    assert_eq!(obs.count("reconnect"), 4, "the last try works");
+    assert_eq!(obs.withdraw_count, 1);
+}
+
+#[test]
+fn reconnecting_for_cleanup_gives_up_after_four_tries() {
+    let obs = drop_the_connection(|mock| mock.fail_every("reconnect", FaultKind::Disconnect));
+    let obs = obs.lock();
+    assert_eq!(obs.count("reconnect"), 4);
+    assert_eq!(obs.withdraw_count, 0, "nothing reaches the instrument");
 }
 
 #[test]

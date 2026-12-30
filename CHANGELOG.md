@@ -166,6 +166,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Workbench: a run uses the Connection page's settings.**
   The Z presets were listed from the page's preset file but applied from the one the loaded config names, so a run could fail or apply other gains under the same name.
   The sample rate and the connection in the log's header were the loaded config's too.
+- **A cleanup runs after a lost connection and after a panic too.**
+  What a routine puts back when it ends was refused on a dead connection and skipped by a panic: a fingerprint cut short that way left the bias at 0 V, and the tip near the surface until the withdraw.
+  The connection is opened again first.
+- **A frequency shift that freezes during a fingerprint is contact, wherever it sits.**
+  Only one at the PLL's limit was, unlike everywhere else.
+- **The dips and the fingerprint fit on one band of a scan.**
+  Together they need 22.6 nm and a scan had 20 nm, so with one band in sight the tip stayed unverified.
+  `pickup.scan_size_m` is 25 nm and `scan_pixels` 320 by default and in `configs/o_tip.toml`, at 1.6 times the scan time; a scan too small says so in the log.
 - **The mock's Z loop lands when it is closed far from the surface.**
   Up there its current was exactly zero, a log loop fell back to the difference to its setpoint, picoamperes, and stood still: with the landing gate of `configs/o_tip.toml`, the second landing of every calibrated approach on the session's mock waited out the 30 s of `landing_timeout_ms`.
   The loop's input counts as a millionth of the setpoint at least, the noise a real one reads.
@@ -177,6 +185,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The withdraw at the end of a run works after a lost connection.**
   The reconnect before it reported success while Nanonis still held the old connection, and the withdraw then failed.
   It now waits for Nanonis to let go, up to the connect timeout (via `nanonis-rs` 0.6.0).
+  A reconnect that fails is tried three more times, after 100, 200 and 400 ms; if none works, the log says to withdraw by hand.
 - PLL gains that cannot be read are an error instead of zeros (via `nanonis-rs` 0.6.0).
 - **The step home retracts where Z grows toward the surface too.**
   With `z_toward_surface = "increasing"` it was still +50 nm, which on such a machine goes into the surface, and the guard took it for backing off.

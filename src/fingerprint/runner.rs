@@ -9,10 +9,11 @@ use super::{
     EndEvent, FingerprintConfig, FingerprintEnd, LineEvent, STOP_PERIODS, WARM_UP_PERIODS,
 };
 use crate::action::scan::ScanDirectionParam;
+use crate::action::signals::is_frozen;
 use crate::analyzer::fingerprint::{Stop, StopCheck};
 use crate::config::AppConfig;
 use crate::event::Event;
-use crate::guarded::{GuardedController, ShiftJudge};
+use crate::guarded::{self, GuardedController, ShiftJudge};
 use crate::line_reader::{LineReader, ScanLine};
 use crate::machine_state::{Command, Requirement, TipCondition};
 use crate::pickup::{PickupSignals, on_sample};
@@ -108,8 +109,9 @@ pub fn take(
             // Bare Cu, in the corner a scan going up starts in.
             rt.tip()?.move_to(on_sample(&frame, 0.0, 1.0))?;
             rt.settle(config.settle_ms)?;
-            let landed_hz = rt.signals()?.read(signals.freq_shift)?;
-            if judge.in_contact(rt.controller(), landed_hz, false) {
+            let landed = guarded::read(rt.controller(), signals.freq_shift)?;
+            let landed_hz = mean(landed.iter().copied());
+            if judge.in_contact(rt.controller(), landed_hz, is_frozen(&landed)) {
                 return Ok(Taken {
                     end: FingerprintEnd::Contact,
                     line: None,
@@ -265,7 +267,13 @@ fn scan(
                     0.0,
                     |far: f64, hz| if hz.abs() > far.abs() { hz } else { far },
                 );
-            if judge.in_contact(rt.controller(), extreme_hz, false) {
+            // A PLL out of lock need not sit at its limit. Either direction
+            // tells, since it may have lost it on the way back.
+            let frozen = [&there, &line].into_iter().any(|way| {
+                let pixels: Vec<f64> = way.channels[0].iter().copied().map(f64::from).collect();
+                is_frozen(&pixels)
+            });
+            if judge.in_contact(rt.controller(), extreme_hz, frozen) {
                 taken.end = FingerprintEnd::Contact;
                 return Ok(taken);
             }
